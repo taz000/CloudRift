@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "cloudrift"
+version = "0.1.0"
+description = "Multi-cloud security scanner and attack surface analyzer for red team operations"
+authors = [{name = "taz000"}]
+license = {text = "MIT"}
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "click>=8.1",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+    "httpx>=0.25",
+    "jmespath>=1.0",
+]
+
+[project.optional-dependencies]
+aws = ["boto3>=1.28"]
+azure = ["azure-identity>=1.14", "azure-mgmt-resource>=23.0", "azure-mgmt-storage>=21.0", "azure-mgmt-compute>=30.0", "azure-mgmt-network>=25.0", "azure-mgmt-sql>=4.0", "azure-mgmt-keyvault>=10.0", "azure-mgmt-monitor>=6.0", "azure-mgmt-containerservice>=28.0", "msgraph-sdk>=1.0"]
+gcp = ["google-cloud-storage>=2.10", "google-cloud-compute>=1.14", "google-cloud-iam>=2.12", "google-cloud-container>=2.32", "google-cloud-sql-connector>=1.4", "google-cloud-kms>=2.19", "google-cloud-logging>=3.8"]
+all = ["cloudrift[aws,azure,gcp]"]
+dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.1.0"]
+
+[project.scripts]
+cloudrift = "cloudrift.cli:cli"
+cr = "cloudrift.cli:cli"
+
+[tool.setuptools.packages.find]
+include = ["cloudrift*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

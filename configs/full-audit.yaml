@@ -1,0 +1,35 @@
+scan:
+  max_workers: 10
+  timeout: 60
+  retry_attempts: 3
+  retry_delay: 2.0
+  regions: ["all"]
+  services: ["all"]
+  severity_threshold: "info"
+
+output:
+  format: "html"
+  verbose: true
+  colors: true
+  show_evidence: true
+  include_compliant: true
+
+stealth:
+  enabled: false
+  delay_between_calls: 0
+  max_calls_per_minute: 0
+  jitter: 0
+
+compliance:
+  frameworks:
+    - cis
+    - soc2
+    - pci-dss
+    - hipaa
+  generate_gap_report: true
+
+analyzers:
+  privesc: true
+  exposure: true
+  lateral: true
+  secrets: true

